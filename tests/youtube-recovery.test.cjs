@@ -1,0 +1,99 @@
+// Run with node --test tests/youtube-recovery.test.cjs. No network or media needed.
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const vm = require('node:vm');
+const fs = require('node:fs');
+const path = require('node:path');
+const app = fs.readFileSync(path.join(__dirname, '../mobile_web/app.js'), 'utf8');
+
+function section(start, end) {
+  const i = app.indexOf(start), j = app.indexOf(end, i);
+  assert.ok(i >= 0 && j > i);
+  return app.slice(i, j);
+}
+
+function fixture(...responses) {
+  const state = { currentTrack: { url: 'https://example.invalid/song' }, playSequence: 1,
+    wantsPlayback: true, nativeYoutubePosition: 0, volume: 75 };
+  const clients = [], plays = [], errors = [];
+  let receive;
+  const scope = {
+    state, window: { addEventListener: (_, listener) => { receive = listener; } },
+    resolveYoutubeWithAndroid: async (_, client) => {
+      clients.push(client);
+      const result = responses.shift();
+      if (result instanceof Error) throw result;
+      assert.ok(result, 'unexpected extra resolution');
+      return result;
+    },
+    postNativeMediaMessage: (_, payload) => { plays.push(payload); return true; },
+    setPlayerStatus() {}, confirmYoutubePlayback() {},
+    failYoutubePlayback: (_, message) => errors.push(message)
+  };
+  vm.runInNewContext(section('async function startNativeStream(', 'async function playTrack(')
+    + section("window.addEventListener('sharedmusic-native-player'", "audio.addEventListener('loadedmetadata'"), scope);
+  return { state, clients, plays, errors,
+    start: () => scope.startNativeStream(state.currentTrack, 1),
+    fail: (forbidden = true) => receive({ detail: { sequence: 1, event: 'error',
+      retryable: true, forbidden, position: 17, message: 'source error' } }) };
+}
+
+const stream = (key, nextClient = 0, headers = {}) => ({
+  url: 'https://example.invalid/' + key, candidates: [], nextClient, headers
+});
+
+test('403 refresh preserves pause and position, and cannot restart the client loop', async () => {
+  const f = fixture(stream('old'), stream('fresh', 1));
+  await f.start();
+  f.state.wantsPlayback = false;
+  await f.fail();
+  assert.equal(f.plays[1].url, stream('fresh').url);
+  assert.equal(f.plays[1].seconds, 17);
+  assert.equal(f.plays[1].playing, false);
+  await f.fail();
+  assert.deepEqual(f.clients, [0, 0]);
+  assert.match(f.errors[0], /403/);
+});
+
+test('duplicate rejected URLs are skipped and a later client can recover', async () => {
+  const f = fixture(stream('a', 1), stream('a', 2), stream('b'));
+  await f.start();
+  await f.fail();
+  assert.deepEqual(f.clients, [0, 1, 2]);
+  assert.deepEqual(f.plays.map(p => p.url), [stream('a').url, stream('b').url]);
+});
+
+test('a later format error does not hide a 403 or replay the rejected URL', async () => {
+  const f = fixture(stream('old', 1), new Error('format unavailable'), stream('old'));
+  await f.start();
+  await f.fail();
+  assert.deepEqual(f.clients, [0, 1, 0]);
+  assert.equal(f.plays.length, 1);
+  assert.match(f.errors[0], /403/);
+});
+
+test('updated headers may make the same URL usable', async () => {
+  const f = fixture(stream('a'), stream('a', 0, { Accept: 'audio/*' }));
+  await f.start();
+  await f.fail();
+  assert.equal(f.plays.length, 2);
+});
+
+test('non-403 errors do not trigger a fresh resolution', async () => {
+  const f = fixture(stream('a'));
+  await f.start();
+  await f.fail(false);
+  assert.deepEqual(f.clients, [0]);
+  assert.deepEqual(f.errors, ['source error']);
+});
+
+test('stopping or switching songs cancels a pending refresh', async () => {
+  const f = fixture(stream('a'), stream('b'));
+  await f.start();
+  const pending = f.fail();
+  f.state.playSequence++;
+  f.state.youtubeRecovery = null;
+  await pending;
+  assert.equal(f.plays.length, 1);
+  assert.deepEqual(f.errors, []);
+});

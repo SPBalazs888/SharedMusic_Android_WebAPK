@@ -32,6 +32,7 @@ import androidx.media3.common.Player;
 import androidx.media3.common.PlaybackException;
 import androidx.media3.exoplayer.ExoPlayer;
 import androidx.media3.datasource.DefaultHttpDataSource;
+import androidx.media3.datasource.HttpDataSource;
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
 import androidx.webkit.WebMessageCompat;
 import androidx.webkit.ServiceWorkerClientCompat;
@@ -94,6 +95,7 @@ public final class MainActivity extends Activity {
     private boolean nativeYoutubeActive = false;
     private int playbackSequence;
     private long resumeMs;
+    private boolean streamForbidden;
     private boolean playWhenReady;
     private float playbackVolume;
     private JSONArray activeNativeYoutubeCandidates = new JSONArray();
@@ -377,6 +379,7 @@ public final class MainActivity extends Activity {
     private void handleNativeYoutubePlay(String payload) {
         try {
             JSONObject data = new JSONObject(payload);
+            streamForbidden = false;
             playbackSequence = data.optInt("sequence", 0);
             resumeMs = Math.max(0L, (long)(data.optDouble("seconds", 0) * 1000));
             playWhenReady = data.optBoolean("playing", true);
@@ -486,6 +489,13 @@ public final class MainActivity extends Activity {
                 }
                 @Override public void onPlayerError(PlaybackException error) {
                     if (nativeAudioPlayer != player || !nativeYoutubeActive) return;
+                    for (Throwable cause = error; cause != null; cause = cause.getCause()) {
+                        if (cause instanceof HttpDataSource.InvalidResponseCodeException
+                                && ((HttpDataSource.InvalidResponseCodeException) cause).responseCode == 403) {
+                            streamForbidden = true;
+                            break;
+                        }
+                    }
                     long position = player.getCurrentPosition();
                     if (position > 0) resumeMs = position;
                     int next = activeNativeYoutubeCandidateIndex + 1;
@@ -568,7 +578,7 @@ public final class MainActivity extends Activity {
 
     private void sendNativePlayerError(String message, boolean retryable) {
         String js = "window.dispatchEvent(new CustomEvent('sharedmusic-native-player',{detail:{event:'error',sequence:"
-                + playbackSequence + ",retryable:" + retryable + ",position:" + resumeMs / 1000d
+                + playbackSequence + ",retryable:" + retryable + ",forbidden:" + streamForbidden + ",position:" + resumeMs / 1000d
                 + ",message:" + JSONObject.quote(message == null ? "Lejátszási hiba" : message) + "}}));";
         runOnUiThread(() -> { if (webView != null && webPageReady) webView.evaluateJavascript(js, null); });
     }
@@ -688,11 +698,24 @@ public final class MainActivity extends Activity {
         Collections.sort(candidates.subList(preferred, candidates.size()),
                 Comparator.comparingInt(MainActivity::nativeAudioFormatRank));
         Collections.sort(combined, Comparator.comparingDouble(item -> item.optDouble("bandwidth", Double.MAX_VALUE)));
-        // Reserve room for a different transport if the audio URLs fail in Media3.
+        // Keep the preferred audio first, but retain an HLS playlist even
+        // when there are more direct URLs than the bridge's six slots.
+        JSONObject playlist = firstPlaylist(candidates);
+        if (playlist == null) playlist = firstPlaylist(combined);
         int reserve = Math.min(2, combined.size());
         if (candidates.size() > 6 - reserve) candidates.subList(6 - reserve, candidates.size()).clear();
         candidates.addAll(combined.subList(0, Math.min(6 - candidates.size(), combined.size())));
+        if (playlist != null && !candidates.contains(playlist)) {
+            candidates.set(candidates.size() - 1, playlist);
+        }
         return candidates;
+    }
+
+    private static JSONObject firstPlaylist(ArrayList<JSONObject> sources) {
+        for (JSONObject source : sources) {
+            if (MimeTypes.APPLICATION_M3U8.equals(source.optString("mimeType"))) return source;
+        }
+        return null;
     }
 
     private static double formatNumber(PyObject format, String key) {
