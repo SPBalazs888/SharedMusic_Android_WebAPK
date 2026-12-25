@@ -1,27 +1,55 @@
-# SharedMusic Android APK – YouTube audio playback update 27.6
+# SharedMusic Android
 
-This ZIP contains the Android WebView APK project and the bundled mobile web application.
+A SharedMusicban saját zenekönyvtárat állíthatsz össze, böngészheted az ismerőseid zenéit, és együtt hallgathattok egy számot. Közös hallgatáskor a megosztó vezérli a lejátszást, a másik készülék pedig követi a számváltást, a szünetet és a pozíciót.
 
-## YouTube playback
+**Verzió 27.6** · Android 7.0 vagy újabb · 64 bites `arm64-v8a` vagy `x86_64` készülék
 
-- The APK resolves YouTube audio streams with its embedded yt-dlp runtime.
-- Online playback is streamed directly; the app does not download a separate music file or cache the YouTube audio for this playback path.
-- Media3 prefers separate audio tracks. If they fail or are missing, it can play the audio of a combined stream with video disabled. This can use more data. HLS playlists are supported.
-- AAC/M4A is preferred at up to 128 kbit/s, then up to 160 kbit/s. Other supported audio-only formats are fallback candidates.
-- The selected format's MIME type and yt-dlp HTTP headers are passed to the player. If Media3 rejects one candidate, the app automatically tries the next pre-resolved source (up to six candidates).
-- No video player is shown in the SharedMusic interface.
+## APK készítése Windows alatt
 
-## Build
+1. Töltsd le és csomagold ki a projektet, vagy klónozd a tárolót.
+2. Az Android Studio SDK Managerében telepítsd az **Android SDK Platform 36** és az **Android SDK Build-Tools 35.0.0** csomagot.
+3. A projekt gyökérmappájában indítsd el az [APK_Keszitese.bat](APK_Keszitese.bat) fájlt. Az első fordításhoz internetkapcsolat kell. A szkript letölti a Temurin JDK 17-et, a Gradle 8.11.1-et és a projekt függőségeit.
+4. Sikeres fordítás után másold a telefonra a **`dist\SharedMusic.apk`** fájlt, majd nyisd meg a telepítéshez.
 
-On Windows, extract the ZIP and run `APK_Keszitese.bat` from the `SharedMusic_Android_WebAPK` directory. The script builds the APK into `dist\SharedMusic.apk`.
+Ha a szkript nem találja az SDK-t, állítsd az `ANDROID_HOME` környezeti változót az SDK gyökérmappájára. A szkript az `ANDROID_SDK_ROOT`, a `%LOCALAPPDATA%\Android\Sdk` és a `D:\SDK` helyet is ellenőrzi.
 
-The project still needs internet access to resolve YouTube audio. Supabase remains required for account and cloud features. A separate Render media server is not required for this APK's built-in yt-dlp path.
+### Aláírás és frissítés
 
-## Verification status
+Az első fordításkor a szkript alapértelmezés szerint a `%USERPROFILE%\.sharedmusic\signing` mappában hozza létre az aláírókulcsot. A későbbi frissítésekhez ugyanerre a kulcsra lesz szükséged.
 
-The JavaScript syntax, Android XML parsing, source version, and ZIP contents have been checked. A full Gradle APK build and a real Android-device YouTube playback test were not available in the preparation environment; therefore this source ZIP is not represented as a fully build- or device-tested release.
+**A `release.p12` és a `release.pass` fájlról készíts védett biztonsági mentést. Egyiket se töltsd fel a tárolóba.** Ha már van kiadási kulcsod, az első fordítás előtt állítsd be a [saját kulcs használatát](README_HU.md#apk-készítése-windows-alatt).
 
+Eltérő aláírással a korábbi APK nem frissíthető közvetlenül. Eltávolítás előtt exportáld a megőrizni kívánt helyi hangfájlokat.
 
-## 27.5 – YouTube 403 javítás
+## Zenelejátszás
 
-A YouTube audio-only feloldása most a Windowsos SharedMusic normál yt-dlp útvonalát követi elsőként: `bestaudio[abr<=128]/bestaudio[abr<=160]/bestaudio`. Az Android a yt-dlp által kiválasztott közvetlen hang-URL-t és a hozzá tartozó HTTP-fejléceket használja elsőként. A videós `best` fallback szándékosan nincs engedélyezve.
+| Forrás | Lejátszás | Offline használat |
+| --- | --- | --- |
+| Közvetlen hangfájllink | A beépített webes lejátszó kezeli. | A saját könyvtárból menthető, ha a forrás engedi a letöltést. |
+| Helyben mentett szám | Az alkalmazás a helyi példányt használja először. | Internet nélkül is lejátszható, ha az alkalmazás már betöltötte a szükséges fájlokat. |
+| YouTube-link | Az APK-ba épített yt-dlp keres hangforrást, a Media3 ExoPlayer játssza le. | Internetkapcsolat szükséges. A lejátszás nem ment külön hangfájlt. |
+
+A 27.6-os verzió először külön hangsávot keres. Ha az nem érhető el vagy nem indul el, közös kép- és hangfolyamból is lejátszhatja a hangot. A videósáv ilyenkor ki van kapcsolva, de az adatforgalom nagyobb lehet. A lejátszó HLS-forrásokat is kezel. Az elérhető formátumok YouTube-linkenként változhatnak.
+
+## Közös hallgatás és felhő
+
+A fiókokhoz, a felhőben tárolt könyvtárhoz és a közös hallgatáshoz Supabase szükséges. Az Android beépített YouTube-lejátszásához nem kell külön médiaszervert üzemeltetni.
+
+A megosztó készülék a lejátszó visszajelzése után jelzi a követőnek, hogy elindult a zene. Ha az összes lejátszási kísérlet sikertelen, leállított állapotot küld.
+
+A [database](database/) mappa SQL-fájljai meglévő adatbázist módosítanak. **Az APK elkészítéséhez nem kell lefuttatni őket.** A jogosultsági szabályok módosítása előtt ellenőrizd a közös adatbázist használó PC-s kliens kompatibilitását is.
+
+## A projekt felépítése
+
+| Mappa | Tartalom |
+| --- | --- |
+| [app](app/) | Android WebView, natív lejátszó, értesítések és háttérszolgáltatások |
+| [mobile_web](mobile_web/) | Az APK-ba csomagolt felület, lejátszásvezérlés és offline tárhely |
+| [mobile_backend](mobile_backend/) | Külön telepíthető, opcionális Python-médiaszerver |
+| [database](database/) | Supabase-adatbázisfrissítések és jogosultsági szabályok |
+
+## Ellenőrzési állapot
+
+A legutóbbi helyi futtatáson 42 böngészős ellenőrzés sikerült. A közvetlen és a helyi lejátszást néma teszthanggal, az Android-lejátszó és a Supabase visszajelzéseit szimulációval ellenőriztük.
+
+A tesztkörnyezetből hiányzott az Android SDK 36, ezért a teljes APK-fordítás, a telefonos YouTube-lejátszás és a két készülék közötti élő szinkron még nincs igazolva.
