@@ -1,6 +1,6 @@
-const CACHE_NAME = 'sharedmusic-mobile-apk-v37-youtube-audio';
+const CACHE_NAME = 'sharedmusic-mobile-apk-v38-youtube-audio';
 const SUPABASE_UMD = 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.js';
-const APP_FILES = ['./', './index.html', './styles.css', './app.js?v=37', './manifest.webmanifest', './icons/icon-192.png', './icons/icon-512.png', './icons/apple-touch-icon.png'];
+const APP_FILES = ['./', './index.html', './styles.css', './app.js?v=38', './manifest.webmanifest', './icons/icon-192.png', './icons/icon-512.png', './icons/apple-touch-icon.png'];
 
 self.addEventListener('install', event => {
   event.waitUntil((async () => {

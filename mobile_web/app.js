@@ -1810,7 +1810,9 @@ async function startNativeStream(song, request, clientStart = 0, refresh = false
   const candidates = sources.filter(item => !recovery.attempted.has(signature(item)));
   if (!candidates.length) {
     // Every request in a failed batch has already been tried by Media3.
-    if (!refresh && resolved.nextClient > clientStart) return startNativeStream(song, request, resolved.nextClient);
+    if (resolved.nextClient > clientStart && resolved.nextClient < 4) {
+      return startNativeStream(song, request, resolved.nextClient, refresh);
+    }
     throw new Error('A YouTube nem adott új hangforrást.');
   }
   for (const item of candidates) recovery.attempted.add(signature(item));

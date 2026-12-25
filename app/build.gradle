@@ -19,8 +19,8 @@ android {
         applicationId 'hu.sharedmusic.app'
         minSdk 24
         targetSdk 35
-        versionCode 34
-        versionName '27.7'
+        versionCode 35
+        versionName '27.8'
     }
 
     buildFeatures {

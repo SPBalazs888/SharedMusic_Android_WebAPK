@@ -80,6 +80,29 @@ test('updated headers may make the same URL usable', async () => {
   assert.equal(f.plays.length, 2);
 });
 
+test('a duplicate checked source advances to the next checked playlist without enabling video', async () => {
+  const playlist = stream('playlist');
+  playlist.candidates = [{ url: playlist.url, mimeType: 'application/x-mpegURL' }];
+  const f = fixture(stream('denied'), stream('denied', 1), playlist);
+  await f.start();
+  await f.fail();
+  assert.deepEqual(f.clients, [0, 0, 1]);
+  assert.deepEqual(f.checks, [false, true, true]);
+  assert.equal(f.plays.length, 2);
+  assert.equal(f.plays[1].candidates[0].mimeType, 'application/x-mpegURL');
+  assert.equal(f.plays[1].seconds, 17);
+  assert.equal(f.errors.length, 0);
+});
+
+test('duplicate checked sources terminate after the last client', async () => {
+  const f = fixture(stream('a'), stream('a', 1), stream('a', 2), stream('a', 3), stream('a'));
+  await f.start();
+  await f.fail();
+  assert.deepEqual(f.clients, [0, 0, 1, 2, 3]);
+  assert.equal(f.plays.length, 1);
+  assert.match(f.errors[0], /HTTP 403/);
+});
+
 test('non-403 errors do not trigger a fresh resolution', async () => {
   const f = fixture(stream('a'));
   await f.start();

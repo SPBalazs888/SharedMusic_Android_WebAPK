@@ -613,14 +613,19 @@ public final class MainActivity extends Activity {
             options.asMap().put(PyObject.fromJava("skip_download"), PyObject.fromJava(true));
             // Only probe the selected formats on the final 403 refresh. An
             // extractor can return valid metadata for an inaccessible URL.
-            if (request.optBoolean("verifySelected", false)) {
+            boolean verifySelected = request.optBoolean("verifySelected", false);
+            if (verifySelected) {
                 options.asMap().put(PyObject.fromJava("check_formats"), PyObject.fromJava("selected"));
             }
             options.asMap().put(PyObject.fromJava("extract_flat"), PyObject.fromJava(false));
             // Prefer a separate track. Let yt-dlp return metadata even when
             // this client only exposes combined formats with sound.
-            options.asMap().put(PyObject.fromJava("format"), PyObject.fromJava(
-                    "bestaudio[abr<=128]/bestaudio[abr<=160]/bestaudio/best[height<=360]/best"));
+            String preferred = "bestaudio[abr<=128]/bestaudio[abr<=160]/bestaudio/best[height<=360]/best";
+            // After a rejected progressive URL, prefer a verified playlist when available.
+            String selector = verifySelected
+                    ? "bestaudio[protocol^=m3u8]/best[protocol^=m3u8][height<=360]/" + preferred
+                    : preferred;
+            options.asMap().put(PyObject.fromJava("format"), PyObject.fromJava(selector));
             options.asMap().put(PyObject.fromJava("cachedir"), PyObject.fromJava(false));
             options.asMap().put(PyObject.fromJava("geo_bypass"), PyObject.fromJava(true));
             options.asMap().put(PyObject.fromJava("socket_timeout"), PyObject.fromJava(20));
@@ -653,11 +658,11 @@ public final class MainActivity extends Activity {
                     PyObject downloader = ytDlpModule.callAttr("YoutubeDL", attemptOptions);
                     PyObject attemptInfo = downloader.callAttr("extract_info", sourceUrl, false);
                     if (attemptInfo != null && !"None".equals(attemptInfo.toString())) {
-                        ArrayList<JSONObject> attemptCandidates = buildNativeAudioCandidates(attemptInfo);
+                        ArrayList<JSONObject> attemptCandidates = buildNativeAudioCandidates(attemptInfo, verifySelected);
                         if (!attemptCandidates.isEmpty()) {
                             info = attemptInfo;
                             selectedCandidates = attemptCandidates;
-                        nextClient = i + 1 < clientAttempts.length ? i + 1 : 0;
+                            nextClient = i + 1 < clientAttempts.length ? i + 1 : 0;
                             break;
                         }
                         resolveFailure = new IllegalStateException("A(z) " + (TextUtils.isEmpty(client) ? "alapértelmezett" : client)
@@ -688,12 +693,18 @@ public final class MainActivity extends Activity {
         }
     }
 
-    private ArrayList<JSONObject> buildNativeAudioCandidates(PyObject info) {
+    private ArrayList<JSONObject> buildNativeAudioCandidates(PyObject info, boolean verifiedOnly) {
         ArrayList<JSONObject> candidates = new ArrayList<>();
         Set<String> seenUrls = new HashSet<>();
 
         ArrayList<JSONObject> combined = new ArrayList<>();
         addPlaybackFormat(info, candidates, combined, seenUrls);
+        // check_formats=selected only tests the top-level selection. The full
+        // formats list can contain rejected URLs and displace the verified one.
+        if (verifiedOnly) {
+            candidates.addAll(combined);
+            return candidates;
+        }
         int preferred = candidates.size();
         PyObject formats = info.callAttr("get", "formats");
         if (formats != null) {

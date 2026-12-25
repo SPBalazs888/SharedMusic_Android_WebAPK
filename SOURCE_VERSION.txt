@@ -1,5 +1,5 @@
 SharedMusic Android WebView APK
-Version: 27.7 (34) — validate selected YouTube formats during HTTP 403 recovery.
+Version: 27.8 (35) — prefer verified HLS during HTTP 403 recovery, with video disabled.
 Base: SharedMusic_Android_PWA_WebView_APK_JDK17_UIButtonsFix.zip
 Changes: Embedded yt-dlp Android runtime for audio-only YouTube stream resolution; removed media-service URL profile setting; fixed Friends scroll restoration and redundant search button; relaxed presence timeout for Android background timer throttling.
 
