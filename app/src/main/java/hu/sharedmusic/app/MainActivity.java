@@ -82,7 +82,7 @@ public final class MainActivity extends Activity {
     // The local WebViewAssetLoader serves the bundled files under this SAME origin,
     // preserving the PWA's Supabase redirect and media-backend CORS configuration.
     private static final String WEB_DOMAIN = "sharedmusic-mobile.pages.dev";
-    private static final String START_URL = "https://" + WEB_DOMAIN + "/";
+    private static final String START_URL = "https://" + WEB_DOMAIN + "/?apk=" + BuildConfig.VERSION_CODE;
     private static final String TRUSTED_ORIGIN = "https://" + WEB_DOMAIN;
 
     private static final int REQUEST_PICK_IMAGE = 4101;
@@ -184,7 +184,8 @@ public final class MainActivity extends Activity {
         installSecureExportBridge();
         readPendingMediaAction(getIntent());
 
-        if (savedInstanceState != null && webView.restoreState(savedInstanceState) != null) {
+        if (savedInstanceState != null && webView.restoreState(savedInstanceState) != null
+                && START_URL.equals(webView.getUrl())) {
             // A restored WebView keeps its page state and IndexedDB/localStorage origin.
         } else {
             webView.loadUrl(START_URL);
@@ -610,6 +611,11 @@ public final class MainActivity extends Activity {
             options.asMap().put(PyObject.fromJava("quiet"), PyObject.fromJava(true));
             options.asMap().put(PyObject.fromJava("no_warnings"), PyObject.fromJava(true));
             options.asMap().put(PyObject.fromJava("skip_download"), PyObject.fromJava(true));
+            // Only probe the selected formats on the final 403 refresh. An
+            // extractor can return valid metadata for an inaccessible URL.
+            if (request.optBoolean("verifySelected", false)) {
+                options.asMap().put(PyObject.fromJava("check_formats"), PyObject.fromJava("selected"));
+            }
             options.asMap().put(PyObject.fromJava("extract_flat"), PyObject.fromJava(false));
             // Prefer a separate track. Let yt-dlp return metadata even when
             // this client only exposes combined formats with sound.

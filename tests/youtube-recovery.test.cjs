@@ -15,12 +15,13 @@ function section(start, end) {
 function fixture(...responses) {
   const state = { currentTrack: { url: 'https://example.invalid/song' }, playSequence: 1,
     wantsPlayback: true, nativeYoutubePosition: 0, volume: 75 };
-  const clients = [], plays = [], errors = [];
+  const clients = [], checks = [], plays = [], errors = [];
   let receive;
   const scope = {
     state, window: { addEventListener: (_, listener) => { receive = listener; } },
-    resolveYoutubeWithAndroid: async (_, client) => {
+    resolveYoutubeWithAndroid: async (_, client, verifySelected) => {
       clients.push(client);
+      checks.push(verifySelected);
       const result = responses.shift();
       if (result instanceof Error) throw result;
       assert.ok(result, 'unexpected extra resolution');
@@ -32,10 +33,10 @@ function fixture(...responses) {
   };
   vm.runInNewContext(section('async function startNativeStream(', 'async function playTrack(')
     + section("window.addEventListener('sharedmusic-native-player'", "audio.addEventListener('loadedmetadata'"), scope);
-  return { state, clients, plays, errors,
+  return { state, clients, checks, plays, errors,
     start: () => scope.startNativeStream(state.currentTrack, 1),
-    fail: (forbidden = true) => receive({ detail: { sequence: 1, event: 'error',
-      retryable: true, forbidden, position: 17, message: 'source error' } }) };
+    fail: (forbidden = true, message = 'source error') => receive({ detail: { sequence: 1, event: 'error',
+      retryable: true, forbidden, position: 17, message } }) };
 }
 
 const stream = (key, nextClient = 0, headers = {}) => ({
@@ -85,6 +86,26 @@ test('non-403 errors do not trigger a fresh resolution', async () => {
   await f.fail(false);
   assert.deepEqual(f.clients, [0]);
   assert.deepEqual(f.errors, ['source error']);
+});
+
+test('the phone exception text triggers one checked refresh without the native flag', async () => {
+  const f = fixture(stream('old'), stream('new'));
+  await f.start();
+  const message = 'Source error (részlet: InvalidResponseCodeException: Response code: 403). A rendszer több hangformátumot is megpróbált.';
+  await f.fail(false, message);
+  assert.deepEqual(f.checks, [false, true]);
+  assert.equal(f.plays[1].url, stream('new').url);
+  await f.fail(false, message);
+  assert.equal(f.clients.length, 2);
+  assert.match(f.errors[0], /HTTP 403/);
+});
+
+test('an unrelated status or a URL containing 403 is not a forbidden response', async () => {
+  const f = fixture(stream('old'));
+  await f.start();
+  await f.fail(false, 'InvalidResponseCodeException: Response code: 404 /track/403');
+  assert.deepEqual(f.checks, [false]);
+  assert.equal(f.errors.length, 1);
 });
 
 test('stopping or switching songs cancels a pending refresh', async () => {

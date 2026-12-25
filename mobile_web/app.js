@@ -74,7 +74,7 @@ function postNativeMediaMessage(event, payload = {}) {
     return false;
   }
 }
-function resolveYoutubeWithAndroid(url, clientStart = 0) {
+function resolveYoutubeWithAndroid(url, clientStart = 0, verifySelected = false) {
   const bridge = window.SharedMusicNative;
   if (!bridge || typeof bridge.postMessage !== 'function') {
     return Promise.reject(new Error('A beépített yt-dlp híd nem érhető el. Ellenőrizd, hogy a legújabb SharedMusic APK fut-e.'));
@@ -87,7 +87,7 @@ function resolveYoutubeWithAndroid(url, clientStart = 0) {
     }, 180000);
     nativeYtDlpRequests.set(requestId, { resolve, reject, timeout });
     try {
-      bridge.postMessage(JSON.stringify({ type: 'youtubeResolve', requestId, url, clientStart }));
+      bridge.postMessage(JSON.stringify({ type: 'youtubeResolve', requestId, url, clientStart, verifySelected }));
     } catch (error) {
       clearTimeout(timeout);
       nativeYtDlpRequests.delete(requestId);
@@ -1802,7 +1802,7 @@ async function resetPlayback(publish = true) {
 
 async function startNativeStream(song, request, clientStart = 0, refresh = false) {
   const recovery = state.youtubeRecovery ??= { attempted: new Set(), forbidden: false, refreshed: false };
-  const resolved = await resolveYoutubeWithAndroid(song.url, clientStart);
+  const resolved = await resolveYoutubeWithAndroid(song.url, clientStart, refresh);
   if (request !== state.playSequence || state.youtubeRecovery !== recovery) return;
   const sources = resolved.candidates.length ? resolved.candidates : [{ url: resolved.url }];
   // The same URL with different request headers can still be valid.
@@ -2094,7 +2094,9 @@ window.addEventListener('sharedmusic-native-player', async event => {
     const request = state.playSequence;
     const recovery = state.youtubeRecovery;
     if (detail.retryable && recovery) {
-      recovery.forbidden ||= detail.forbidden === true;
+      // Older WebViews can receive the HTTP status only in the exception text.
+      recovery.forbidden ||= detail.forbidden === true ||
+        /InvalidResponseCodeException:\s*Response code:\s*403\b/i.test(detail.message || '');
       if (state.nextClient > 0) {
         setPlayerStatus('YouTube · hangforrás újrapróbálása…');
         try { await startNativeStream(state.currentTrack, request, state.nextClient); return; }
