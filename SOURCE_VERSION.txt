@@ -1,0 +1,20 @@
+SharedMusic Android WebView APK
+Version: 27.6 (33) — separate audio preferred, HLS supported, combined streams played with video disabled.
+Base: SharedMusic_Android_PWA_WebView_APK_JDK17_UIButtonsFix.zip
+Changes: Embedded yt-dlp Android runtime for audio-only YouTube stream resolution; removed media-service URL profile setting; fixed Friends scroll restoration and redundant search button; relaxed presence timeout for Android background timer throttling.
+
+Dependency note: yt-dlp-android 2.0.2 free AAR; embedded runtime is in the APK. It has no TLS fingerprint impersonation and supports arm64-v8a/x86_64 only. YouTube extraction remains subject to upstream restrictions.
+December 24 2026 follow-up: friends/requests-only polling, native header-aware YouTube audio proxy, Android background presence foreground service.
+
+27.0: friends/requests-only refresh; users one-shot; native audio proxy cache bypass, M4A-only and async playback; sticky Android background-presence service.
+
+27.1: privát profil beállítás fordított kapcsolóval; profilmezők mentésének ellenőrzése és saját profil UPDATE RLS migráció; új bejövő közös zenehallgatási kérelmek elfogadás/elutasítás párbeszédablaka; 30 mp-es natív jelenléti heartbeat és tiszta offline jelzés kijelentkezéskor/app bezárásakor.
+
+27.2: YouTube playback handoff fix: direct signed audio URL first, native Range/header proxy fallback, Service Worker no longer wraps native media requests in a nested fetch; constrain yt-dlp to Android-friendly AAC/M4A or MP3 formats. Android versionCode bumped to 29.
+
+27.3 — YouTube hangfolyam natív Android Media3/ExoPlayer lejátszásra került át. A yt-dlp által feloldott URL és releváns HTTP-fejlécek a natív dekóderhez jutnak; WebView HTML audio nem próbálja lejátszani a YouTube streamet.
+
+27.4 — YouTube hangfolyam kiválasztása és lejátszási tartalékok: kizárólag audio-only formátumok, AAC/M4A elsőbbség, 128/160 kbit/s preferencia, explicit MIME-típus átadása a Media3-nek, legfeljebb hat feloldott hangformátum automatikus próbája. Online lejátszáskor nincs külön hangfájl-letöltés vagy cache. Verziókód: 31.
+
+
+27.5 — YouTube 403 javítás: a PC-s SharedMusic normál yt-dlp feloldási útvonala kerül első helyre; azonos 128/160 kbit/s audio-only formátumpreferencia; a yt-dlp által kiválasztott info[\"url\"] hangfolyam és saját http_headers kerül elsőként az Android-lejátszóhoz. Videós fallback nincs. Verziókód: 32.

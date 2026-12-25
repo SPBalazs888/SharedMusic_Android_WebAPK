@@ -1,0 +1,182 @@
+<!doctype html>
+<html lang="hu">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#10111a">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="description" content="SharedMusic – közös zenei könyvtár és zenehallgatás.">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="SharedMusic">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+  <link rel="icon" type="image/png" href="icons/icon-192.png">
+  <link rel="stylesheet" href="styles.css">
+  <title>SharedMusic</title>
+</head>
+<body>
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+  <main id="authScreen" class="auth-screen">
+    <div class="auth-card">
+      <img src="icons/icon-192.png" class="brand-icon" alt="SharedMusic">
+      <div class="eyebrow">ZENE. ISMERŐSÖK. KÖZÖS ÉLMÉNY.</div>
+      <h1>SharedMusic</h1>
+      <p class="muted auth-intro">Jelentkezz be, hogy elérd a felhőben tárolt zenéidet.</p>
+      <form id="authForm" class="stack">
+        <label>E-mail cím<input id="authEmail" type="email" autocomplete="email" required placeholder="nev@email.com"></label>
+        <label>Jelszó<input id="authPassword" type="password" autocomplete="current-password" required minlength="6" placeholder="Legalább 6 karakter"></label>
+        <label id="usernameField" class="hidden">Felhasználónév<input id="authUsername" type="text" autocomplete="nickname" maxlength="32" placeholder="Válassz felhasználónevet"></label>
+        <button id="authSubmit" class="button primary large" type="submit">Bejelentkezés</button>
+      </form>
+      <button id="authModeToggle" class="text-button" type="button">Még nincs fiókod? Regisztráció</button>
+      <p class="tiny muted">Online fiókfunkciókhoz internet szükséges. A korábban letöltött zenék offline is lejátszhatók.</p>
+    </div>
+  </main>
+
+  <div id="appShell" class="app-shell hidden">
+    <header class="topbar">
+      <div class="brand-lockup">
+        <img src="icons/icon-192.png" alt="" class="brand-small">
+        <div><strong>SharedMusic</strong><span id="onlineState" class="online-state"><i></i> Kapcsolódás…</span></div>
+      </div>
+      <button id="profileShortcut" class="avatar-button" aria-label="Profil megnyitása"><span id="avatarInitial">S</span></button>
+    </header>
+
+    <section id="appContent" class="content-area">
+      <section id="libraryView" class="view active">
+        <div class="page-heading">
+          <div>
+            <div class="eyebrow" id="libraryEyebrow">SAJÁT ZENEKÖNYVTÁR</div>
+            <h1 id="libraryTitle">Zenéim</h1>
+            <p id="librarySubtitle" class="muted">A felhőben tárolt zenéid egy helyen.</p>
+          </div>
+          <button id="addSongButton" class="button primary round-action" aria-label="Zene hozzáadása"><span class="add-song-plus">＋</span> <span>Hozzáadás</span></button>
+        </div>
+        <div id="friendLibraryActions" class="friend-library-actions hidden">
+          <button id="backToOwnLibrary" class="button secondary">← Saját könyvtár</button>
+          <button id="requestListeningButton" class="button secondary">Közös zenehallgatás</button>
+        </div>
+        <div class="search-wrap"><span>⌕</span><input id="trackSearch" type="search" placeholder="Keresés cím, előadó, műfaj vagy album szerint" aria-label="Zenék keresése"></div>
+        <div class="library-tools">
+          <label class="compact-field">Rendezés
+            <select id="sortSelect">
+              <option value="title">Cím</option><option value="artist">Előadó</option><option value="genre">Műfaj</option>
+              <option value="album">Album</option><option value="duration">Hossz</option><option value="added">Hozzáadva</option>
+            </select>
+          </label>
+          <button id="sortDirection" class="tool-chip" type="button" aria-label="Rendezés iránya">A–Z ↑</button>
+          <details class="columns-menu">
+            <summary class="tool-chip">Megjelenítés</summary>
+            <div class="columns-popover">
+              <label><input type="checkbox" data-visible-field="title" checked> Cím</label>
+              <label><input type="checkbox" data-visible-field="artist" checked> Előadó</label>
+              <label><input type="checkbox" data-visible-field="genre" checked> Műfaj</label>
+              <label><input type="checkbox" data-visible-field="album" checked> Album</label>
+              <label><input type="checkbox" data-visible-field="duration" checked> Hossz</label>
+              <label><input type="checkbox" data-visible-field="added" checked> Hozzáadva</label>
+            </div>
+          </details>
+        </div>
+        <div class="section-meta"><span id="trackCount">0 zeneszám</span><span id="libraryOwnerLabel">Saját könyvtár</span></div>
+        <div id="offlineHint" class="hint-card hidden">Offline módban vagy. A letöltött zenéket a telefonról játssza le; a felhő és a közösségi funkciók újra internetkapcsolattal érhetők el.</div>
+        <div id="tracksList" class="tracks-list"><div class="empty-state">A zenekönyvtár betöltése…</div></div>
+      </section>
+
+      <section id="friendsView" class="view">
+        <div class="page-heading"><div><div class="eyebrow">KAPCSOLATOK</div><h1>Ismerősök</h1><p class="muted">A zenéidhez csak a kölcsönös ismerőseid férhetnek hozzá.</p></div></div>
+        <div class="segmented friends-segments" role="tablist" aria-label="Ismerősök nézet">
+          <button class="segment active" data-friends-tab="friends" role="tab">Ismerőseim</button>
+          <button class="segment" data-friends-tab="requests" role="tab">Kérelmek <span id="requestBadge" class="count-badge hidden">0</span></button>
+          <button class="segment" data-friends-tab="discover" role="tab">Felhasználók</button>
+        </div>
+        <div id="friendsPanel" class="panel-view"></div>
+      </section>
+
+      <section id="profileView" class="view">
+        <div class="page-heading"><div><div class="eyebrow">FIÓKBEÁLLÍTÁSOK</div><h1>Profilom</h1><p class="muted">Személyes adatok és megosztási beállítások.</p></div></div>
+        <div class="profile-card">
+          <div class="profile-main"><div id="profileAvatar" class="profile-avatar">S</div><div class="profile-ident"><h2 id="profileName">Felhasználó</h2><p id="profileEmail" class="muted"></p><button id="changeAvatarButton" class="text-button compact-text-button" type="button">Profilkép módosítása</button><input id="avatarFile" type="file" accept="image/*" class="hidden"></div></div>
+          <div class="setting-row"><div><strong>Privát profil</strong><p class="muted">Bekapcsolva a profilod nem jelenik meg a Felhasználók listájában.</p></div><label class="switch"><input id="privateToggle" type="checkbox"><span></span></label></div>
+          <div class="setting-row"><div><strong>Közös zenehallgatási kérelmek automatikus elfogadása</strong><p class="muted">Bekapcsolva a kérelmek automatikusan elfogadásra kerülnek; kikapcsolva minden kérésnél rákérdezünk.</p></div><label class="switch"><input id="autoAcceptToggle" type="checkbox"><span></span></label></div>
+          <button id="enableNotificationsButton" class="button secondary full" type="button">Értesítések engedélyezése</button><button id="logoutButton" class="button danger full">Kijelentkezés</button>
+        </div>
+        <div class="profile-card storage-card">
+          <h2>Offline zenék</h2><p id="offlineStorageSummary" class="muted">A telefonon tárolt letöltések betöltése…</p><p class="tiny muted">A zenék az alkalmazás saját, tartós telefonos tárhelyére kerülnek. A letöltött számoknál a ↧ gombbal külön fájlként is kimentheted őket a telefon fájljai közé.</p>
+        </div>
+      </section>
+    </section>
+
+    <nav class="bottom-nav" aria-label="Fő navigáció">
+      <button class="nav-item active" data-view="libraryView"><span class="nav-icon">♫</span><span>Könyvtár</span></button>
+      <button class="nav-item" data-view="friendsView"><span class="nav-icon">♧</span><span>Ismerősök</span><span id="navRequestBadge" class="nav-badge hidden"></span></button>
+      <button class="nav-item" data-view="profileView"><span class="nav-icon">●</span><span>Profil</span></button>
+    </nav>
+
+    <aside id="playerDock" class="player-dock hidden" aria-label="Zenelejátszó">
+      <div id="youtubePlayerBox" class="youtube-player-box hidden"><div id="youtubePlayerFrame"></div></div>
+      <div class="player-track"><div class="cover-art">♫</div><div class="player-track-text"><strong id="playerTitle">Nincs lejátszás</strong><span id="playerArtist">Válassz egy zenét</span><small id="playerStatus" class="player-status">Készen áll</small></div><button id="playerClose" class="icon-button" aria-label="Lejátszó bezárása">×</button></div>
+      <div class="player-progress"><span id="currentTime">0:00</span><input id="seekSlider" type="range" min="0" max="1000" value="0" aria-label="Lejátszási pozíció"><span id="totalTime">0:00</span></div>
+      <div class="player-controls"><button id="previousButton" class="player-side" aria-label="Előző szám">|◀</button><button id="playPauseButton" class="play-main" aria-label="Lejátszás">▶</button><button id="nextButton" class="player-side" aria-label="Következő szám">▶|</button><button id="stopButton" class="player-side" aria-label="Leállítás">■</button><button id="repeatButton" class="player-side" aria-label="Egy szám ismétlése" aria-pressed="false">↻</button><button id="volumeButton" class="player-side" aria-label="Némítás">♫</button></div>
+      <div class="volume-row"><span>Hangerő</span><input id="volumeSlider" type="range" min="0" max="100" value="75" aria-label="Hangerő"><strong id="volumeValue">75%</strong></div>
+      <div class="player-lyrics-row"><button id="lyricsButton" class="tool-chip" type="button" disabled>♫ Dalszöveg</button></div>
+      <div id="followNotice" class="follow-notice hidden"><span id="followNoticeText">Szinkronizált lejátszás aktív</span><div class="follow-actions"><button id="enableAudioButton" class="hidden" type="button">Hang engedélyezése</button><button id="leaveFollowButton" class="hidden" type="button">Leválás</button></div></div>
+    </aside>
+  </div>
+
+  <audio id="audioPlayer" preload="metadata" playsinline></audio>
+
+  <dialog id="songDialog" class="app-dialog">
+    <form id="songForm" method="dialog" class="dialog-card">
+      <div class="dialog-heading"><div><div class="eyebrow">ZENEKÖNYVTÁR</div><h2 id="songDialogTitle">Új zeneszám</h2></div><button class="icon-button" type="button" data-close-dialog="songDialog" aria-label="Bezárás">×</button></div>
+      <label>Zenei vagy YouTube-link<input id="songUrl" type="url" required placeholder="https://…"></label>
+      <label>Zeneszám címe<input id="songTitle" type="text" required maxlength="180" placeholder="A szám címe"></label>
+      <label>Előadó (opcionális)<input id="songArtist" type="text" maxlength="120" placeholder="Előadó"></label>
+      <label>Műfaj (opcionális)<input id="songGenre" type="text" maxlength="60" placeholder="Pop, Rock…"></label>
+      <label>Album (opcionális)<input id="songAlbum" type="text" maxlength="120" placeholder="Album címe"></label>
+      <p class="tiny muted">A zeneszám hosszát a lejátszó automatikusan felismeri, ha a forrás támogatja.</p>
+      <div class="dialog-actions"><button class="button secondary" type="button" data-close-dialog="songDialog">Mégse</button><button id="saveSongButton" class="button primary" type="submit">Mentés</button></div>
+    </form>
+  </dialog>
+
+
+  <dialog id="lyricsDialog" class="app-dialog lyrics-dialog">
+    <div class="dialog-card lyrics-dialog-card">
+      <div class="dialog-heading"><div><div class="eyebrow">ZENESZÖVEG</div><h2 id="lyricsTitle">Dalszöveg</h2><p id="lyricsArtist" class="muted lyrics-artist"></p></div><button class="icon-button" type="button" data-close-dialog="lyricsDialog" aria-label="Bezárás">×</button></div>
+      <p id="lyricsStatus" class="tiny muted">Dalszöveg betöltése…</p>
+      <div id="lyricsContent" class="lyrics-content"><div class="empty-state">Válassz egy zeneszámot.</div></div>
+      <div class="dialog-actions"><button id="exportLyricsButton" class="button secondary" type="button" disabled>Dalszöveg mentése (.LRC / .TXT)</button></div>
+    </div>
+  </dialog>
+
+  <dialog id="confirmDialog" class="app-dialog compact-dialog">
+    <form method="dialog" class="dialog-card"><div class="dialog-heading"><h2 id="confirmTitle">Megerősítés</h2><button class="icon-button" type="button" data-close-dialog="confirmDialog">×</button></div><p id="confirmMessage" class="muted"></p><div class="dialog-actions"><button class="button secondary" value="cancel">Mégse</button><button id="confirmOk" class="button danger" value="ok">Megerősítés</button></div></form>
+  </dialog>
+
+  <dialog id="avatarDialog" class="app-dialog compact-dialog">
+    <div class="dialog-card"><div class="dialog-heading"><h2>Profilkép kivágása</h2><button class="icon-button" type="button" data-close-dialog="avatarDialog">×</button></div>
+      <div class="avatar-crop-frame"><img id="avatarCropImage" alt="Előnézet profilképről"></div><p class="tiny muted">Húzd a képet az ujjaddal a kivágás beállításához, majd állítsd a nagyítást.</p>
+      <label>Nagyítás<input id="avatarZoom" type="range" min="1" max="3" step="0.05" value="1"></label>
+      <div class="dialog-actions"><button class="button secondary" type="button" data-close-dialog="avatarDialog">Mégse</button><button id="saveAvatarButton" class="button primary" type="button">Profilkép mentése</button></div>
+    </div>
+  </dialog>
+
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.js"></script>
+  <script type="module" src="app.js?v=35"></script>
+  <script>
+    // The Android WebView keeps this PWA service worker so its app shell and
+    // Supabase browser SDK can be reused after the first successful online run.
+    if ('serviceWorker' in navigator) {
+      window.addEventListener('load', async () => {
+        try {
+          const registration = await navigator.serviceWorker.register('./sw.js', { updateViaCache: 'none' });
+          await registration.update();
+        } catch (error) {
+          console.warn('[SharedMusic] Service worker registration failed:', error);
+        }
+      });
+    }
+  </script>
+</body>
+</html>

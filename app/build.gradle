@@ -1,0 +1,77 @@
+plugins {
+    id 'com.android.application'
+}
+
+def sharedMusicBuildTools = System.getenv('SHAREDMUSIC_BUILD_TOOLS_VERSION') ?: '35.0.0'
+def customStore = System.getenv('SHAREDMUSIC_KEYSTORE')
+def signingDir = new File(System.getenv('USERPROFILE') ?: System.getProperty('user.home'), '.sharedmusic/signing')
+def passwordFile = new File(signingDir, 'release.pass')
+def releasePassword = customStore ? System.getenv('SHAREDMUSIC_STORE_PASSWORD') :
+        (passwordFile.isFile() ? passwordFile.getText('UTF-8').trim() : null)
+def releaseStore = customStore ? file(customStore) : new File(signingDir, 'release.p12')
+
+android {
+    namespace 'hu.sharedmusic.app'
+    compileSdk 36
+    buildToolsVersion sharedMusicBuildTools
+
+    defaultConfig {
+        applicationId 'hu.sharedmusic.app'
+        minSdk 24
+        targetSdk 35
+        versionCode 33
+        versionName '27.6'
+    }
+
+    buildFeatures {
+        buildConfig true
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    signingConfigs {
+        release {
+            storeFile releaseStore
+            storePassword releasePassword
+            keyAlias = customStore ? (System.getenv('SHAREDMUSIC_KEY_ALIAS') ?: 'sharedmusic') : 'sharedmusic'
+            keyPassword = customStore ? (System.getenv('SHAREDMUSIC_KEY_PASSWORD') ?: releasePassword) : releasePassword
+        }
+    }
+
+    buildTypes {
+        debug {
+            applicationIdSuffix '.debug'
+            versionNameSuffix '-debug'
+        }
+        release {
+            signingConfig signingConfigs.release
+            minifyEnabled false
+        }
+    }
+}
+
+dependencies {
+    implementation 'androidx.webkit:webkit:1.18.0'
+    // Native Android audio decoder/player for YouTube streams (WebView audio codecs are bypassed).
+    implementation 'androidx.media3:media3-exoplayer:1.5.1'
+    implementation 'androidx.media3:media3-exoplayer-hls:1.5.1'
+    // Embedded yt-dlp + Python 3.13 runtime. No external media server or
+    // separate Python installation is required on the Android device.
+    implementation 'dev.ffmpegkit-maintained:yt-dlp-android:2.0.2'
+}
+
+// Keep one canonical copy of the proven mobile web source under /mobile_web.
+// Gradle copies it into the APK assets on every build.
+tasks.register('syncSharedMusicWebAssets', Copy) {
+    from(rootProject.file('mobile_web')) {
+        exclude 'README*', '_headers'
+    }
+    into(layout.projectDirectory.dir('src/main/assets'))
+}
+
+tasks.named('preBuild').configure {
+    dependsOn('syncSharedMusicWebAssets')
+}

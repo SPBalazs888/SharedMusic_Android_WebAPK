@@ -1,0 +1,16 @@
+Android applicationId: hu.sharedmusic.app
+App version: 27.6 (versionCode 33)
+Minimum Android: API 24 (Android 7.0)
+Target SDK: API 35
+Compile SDK: API 36
+Android Gradle Plugin: 8.10.1
+Gradle: 8.11.1
+Build JDK: Eclipse Temurin 17 (downloaded by APK_Keszitese.bat)
+AndroidX WebKit: 1.18.0
+Embedded yt-dlp: dev.ffmpegkit-maintained:yt-dlp-android:2.0.2 (Python 3.13)
+Supported native ABIs: arm64-v8a and x86_64
+Build output: dist\SharedMusic.apk
+
+Java 25 is intentionally not used with this Gradle / AGP combination.
+
+Playback update 27.6: prefer separate audio, then lower-bandwidth combined streams with video track selection disabled. Media3 HLS 1.5.1 enabled. No YouTube media file is downloaded or cached by online playback.
