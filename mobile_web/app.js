@@ -1808,16 +1808,19 @@ async function startNativeStream(song, request, clientStart = 0, refresh = false
   // The same URL with different request headers can still be valid.
   const signature = item => JSON.stringify([item.url, { ...resolved.headers, ...item.headers }]);
   const candidates = sources.filter(item => !recovery.attempted.has(signature(item)));
+  const nextClient = Number.isInteger(resolved.nextClient) && resolved.nextClient > clientStart && resolved.nextClient < 4
+    ? resolved.nextClient : 0;
   if (!candidates.length) {
     // Every request in a failed batch has already been tried by Media3.
-    if (resolved.nextClient > clientStart && resolved.nextClient < 4) {
-      return startNativeStream(song, request, resolved.nextClient, refresh);
+    if (nextClient) {
+      return startNativeStream(song, request, nextClient, refresh);
     }
     throw new Error('A YouTube nem adott új hangforrást.');
   }
   for (const item of candidates) recovery.attempted.add(signature(item));
   state.nativeYoutubeActive = true;
-  state.nextClient = refresh ? 0 : resolved.nextClient;
+  // A successful probe does not guarantee Media3 can open the stream.
+  state.nextClient = nextClient;
   if (!postNativeMediaMessage('nativeYoutubePlay', {
     sequence: request, url: candidates[0].url,
     headers: resolved.headers, candidates,
@@ -2101,7 +2104,7 @@ window.addEventListener('sharedmusic-native-player', async event => {
         /InvalidResponseCodeException:\s*Response code:\s*403\b/i.test(detail.message || '');
       if (state.nextClient > 0) {
         setPlayerStatus('YouTube · hangforrás újrapróbálása…');
-        try { await startNativeStream(state.currentTrack, request, state.nextClient); return; }
+        try { await startNativeStream(state.currentTrack, request, state.nextClient, recovery.refreshed); return; }
         catch (error) {
           if (request !== state.playSequence || recovery !== state.youtubeRecovery) return;
           if (!detail.message) detail.message = error.message;

@@ -1,5 +1,5 @@
 Android applicationId: hu.sharedmusic.app
-App version: 27.8 (versionCode 35)
+App version: 27.9 (versionCode 36)
 Minimum Android: API 24 (Android 7.0)
 Target SDK: API 35
 Compile SDK: API 36

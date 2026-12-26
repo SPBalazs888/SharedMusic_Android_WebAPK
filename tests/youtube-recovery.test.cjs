@@ -44,7 +44,7 @@ const stream = (key, nextClient = 0, headers = {}) => ({
 });
 
 test('403 refresh preserves pause and position, and cannot restart the client loop', async () => {
-  const f = fixture(stream('old'), stream('fresh', 1));
+  const f = fixture(stream('old'), stream('fresh'));
   await f.start();
   f.state.wantsPlayback = false;
   await f.fail();
@@ -54,6 +54,34 @@ test('403 refresh preserves pause and position, and cannot restart the client lo
   await f.fail();
   assert.deepEqual(f.clients, [0, 0]);
   assert.match(f.errors[0], /403/);
+});
+
+test('Media3 rejection continues the checked pass and stops at the last client', async () => {
+  const f = fixture(stream('old'), stream('checked', 1), stream('checked', 2), stream('later', 3), stream('last'));
+  await f.start();
+  await f.fail();
+  f.state.wantsPlayback = false;
+  await f.fail();
+  assert.equal(f.plays[2].url, stream('later').url);
+  assert.equal(f.plays[2].playing, false);
+  assert.equal(f.plays[2].seconds, 17);
+  assert.deepEqual(f.errors, []);
+  await f.fail(false);
+  await f.fail();
+  assert.deepEqual(f.clients, [0, 0, 1, 2, 3]);
+  assert.deepEqual(f.checks, [false, true, true, true, true]);
+  assert.equal(f.errors.length, 1);
+  assert.match(f.errors[0], /HTTP 403/);
+});
+
+test('a repeated client index cannot restart the checked pass', async () => {
+  const f = fixture(stream('old'), stream('one', 1), stream('two', 1));
+  await f.start();
+  await f.fail();
+  await f.fail();
+  await f.fail();
+  assert.deepEqual(f.clients, [0, 0, 1]);
+  assert.equal(f.errors.length, 1);
 });
 
 test('duplicate rejected URLs are skipped and a later client can recover', async () => {
