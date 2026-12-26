@@ -32,6 +32,7 @@ import androidx.media3.common.Player;
 import androidx.media3.common.PlaybackException;
 import androidx.media3.exoplayer.ExoPlayer;
 import androidx.media3.datasource.DefaultHttpDataSource;
+import androidx.media3.datasource.HttpDataSource;
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
 import androidx.webkit.WebMessageCompat;
 import androidx.webkit.ServiceWorkerClientCompat;
@@ -81,7 +82,7 @@ public final class MainActivity extends Activity {
     // The local WebViewAssetLoader serves the bundled files under this SAME origin,
     // preserving the PWA's Supabase redirect and media-backend CORS configuration.
     private static final String WEB_DOMAIN = "sharedmusic-mobile.pages.dev";
-    private static final String START_URL = "https://" + WEB_DOMAIN + "/";
+    private static final String START_URL = "https://" + WEB_DOMAIN + "/?apk=" + BuildConfig.VERSION_CODE;
     private static final String TRUSTED_ORIGIN = "https://" + WEB_DOMAIN;
 
     private static final int REQUEST_PICK_IMAGE = 4101;
@@ -94,6 +95,7 @@ public final class MainActivity extends Activity {
     private boolean nativeYoutubeActive = false;
     private int playbackSequence;
     private long resumeMs;
+    private boolean streamForbidden;
     private boolean playWhenReady;
     private float playbackVolume;
     private JSONArray activeNativeYoutubeCandidates = new JSONArray();
@@ -182,7 +184,8 @@ public final class MainActivity extends Activity {
         installSecureExportBridge();
         readPendingMediaAction(getIntent());
 
-        if (savedInstanceState != null && webView.restoreState(savedInstanceState) != null) {
+        if (savedInstanceState != null && webView.restoreState(savedInstanceState) != null
+                && START_URL.equals(webView.getUrl())) {
             // A restored WebView keeps its page state and IndexedDB/localStorage origin.
         } else {
             webView.loadUrl(START_URL);
@@ -377,6 +380,7 @@ public final class MainActivity extends Activity {
     private void handleNativeYoutubePlay(String payload) {
         try {
             JSONObject data = new JSONObject(payload);
+            streamForbidden = false;
             playbackSequence = data.optInt("sequence", 0);
             resumeMs = Math.max(0L, (long)(data.optDouble("seconds", 0) * 1000));
             playWhenReady = data.optBoolean("playing", true);
@@ -486,6 +490,13 @@ public final class MainActivity extends Activity {
                 }
                 @Override public void onPlayerError(PlaybackException error) {
                     if (nativeAudioPlayer != player || !nativeYoutubeActive) return;
+                    for (Throwable cause = error; cause != null; cause = cause.getCause()) {
+                        if (cause instanceof HttpDataSource.InvalidResponseCodeException
+                                && ((HttpDataSource.InvalidResponseCodeException) cause).responseCode == 403) {
+                            streamForbidden = true;
+                            break;
+                        }
+                    }
                     long position = player.getCurrentPosition();
                     if (position > 0) resumeMs = position;
                     int next = activeNativeYoutubeCandidateIndex + 1;
@@ -568,7 +579,7 @@ public final class MainActivity extends Activity {
 
     private void sendNativePlayerError(String message, boolean retryable) {
         String js = "window.dispatchEvent(new CustomEvent('sharedmusic-native-player',{detail:{event:'error',sequence:"
-                + playbackSequence + ",retryable:" + retryable + ",position:" + resumeMs / 1000d
+                + playbackSequence + ",retryable:" + retryable + ",forbidden:" + streamForbidden + ",position:" + resumeMs / 1000d
                 + ",message:" + JSONObject.quote(message == null ? "Lejátszási hiba" : message) + "}}));";
         runOnUiThread(() -> { if (webView != null && webPageReady) webView.evaluateJavascript(js, null); });
     }
@@ -600,11 +611,21 @@ public final class MainActivity extends Activity {
             options.asMap().put(PyObject.fromJava("quiet"), PyObject.fromJava(true));
             options.asMap().put(PyObject.fromJava("no_warnings"), PyObject.fromJava(true));
             options.asMap().put(PyObject.fromJava("skip_download"), PyObject.fromJava(true));
+            // Only probe the selected formats on the final 403 refresh. An
+            // extractor can return valid metadata for an inaccessible URL.
+            boolean verifySelected = request.optBoolean("verifySelected", false);
+            if (verifySelected) {
+                options.asMap().put(PyObject.fromJava("check_formats"), PyObject.fromJava("selected"));
+            }
             options.asMap().put(PyObject.fromJava("extract_flat"), PyObject.fromJava(false));
             // Prefer a separate track. Let yt-dlp return metadata even when
             // this client only exposes combined formats with sound.
-            options.asMap().put(PyObject.fromJava("format"), PyObject.fromJava(
-                    "bestaudio[abr<=128]/bestaudio[abr<=160]/bestaudio/best[height<=360]/best"));
+            String preferred = "bestaudio[abr<=128]/bestaudio[abr<=160]/bestaudio/best[height<=360]/best";
+            // After a rejected progressive URL, prefer a verified playlist when available.
+            String selector = verifySelected
+                    ? "bestaudio[protocol^=m3u8]/best[protocol^=m3u8][height<=360]/" + preferred
+                    : preferred;
+            options.asMap().put(PyObject.fromJava("format"), PyObject.fromJava(selector));
             options.asMap().put(PyObject.fromJava("cachedir"), PyObject.fromJava(false));
             options.asMap().put(PyObject.fromJava("geo_bypass"), PyObject.fromJava(true));
             options.asMap().put(PyObject.fromJava("socket_timeout"), PyObject.fromJava(20));
@@ -637,11 +658,11 @@ public final class MainActivity extends Activity {
                     PyObject downloader = ytDlpModule.callAttr("YoutubeDL", attemptOptions);
                     PyObject attemptInfo = downloader.callAttr("extract_info", sourceUrl, false);
                     if (attemptInfo != null && !"None".equals(attemptInfo.toString())) {
-                        ArrayList<JSONObject> attemptCandidates = buildNativeAudioCandidates(attemptInfo);
+                        ArrayList<JSONObject> attemptCandidates = buildNativeAudioCandidates(attemptInfo, verifySelected);
                         if (!attemptCandidates.isEmpty()) {
                             info = attemptInfo;
                             selectedCandidates = attemptCandidates;
-                        nextClient = i + 1 < clientAttempts.length ? i + 1 : 0;
+                            nextClient = i + 1 < clientAttempts.length ? i + 1 : 0;
                             break;
                         }
                         resolveFailure = new IllegalStateException("A(z) " + (TextUtils.isEmpty(client) ? "alapértelmezett" : client)
@@ -672,12 +693,18 @@ public final class MainActivity extends Activity {
         }
     }
 
-    private ArrayList<JSONObject> buildNativeAudioCandidates(PyObject info) {
+    private ArrayList<JSONObject> buildNativeAudioCandidates(PyObject info, boolean verifiedOnly) {
         ArrayList<JSONObject> candidates = new ArrayList<>();
         Set<String> seenUrls = new HashSet<>();
 
         ArrayList<JSONObject> combined = new ArrayList<>();
         addPlaybackFormat(info, candidates, combined, seenUrls);
+        // check_formats=selected only tests the top-level selection. The full
+        // formats list can contain rejected URLs and displace the verified one.
+        if (verifiedOnly) {
+            candidates.addAll(combined);
+            return candidates;
+        }
         int preferred = candidates.size();
         PyObject formats = info.callAttr("get", "formats");
         if (formats != null) {
@@ -688,11 +715,24 @@ public final class MainActivity extends Activity {
         Collections.sort(candidates.subList(preferred, candidates.size()),
                 Comparator.comparingInt(MainActivity::nativeAudioFormatRank));
         Collections.sort(combined, Comparator.comparingDouble(item -> item.optDouble("bandwidth", Double.MAX_VALUE)));
-        // Reserve room for a different transport if the audio URLs fail in Media3.
+        // Keep the preferred audio first, but retain an HLS playlist even
+        // when there are more direct URLs than the bridge's six slots.
+        JSONObject playlist = firstPlaylist(candidates);
+        if (playlist == null) playlist = firstPlaylist(combined);
         int reserve = Math.min(2, combined.size());
         if (candidates.size() > 6 - reserve) candidates.subList(6 - reserve, candidates.size()).clear();
         candidates.addAll(combined.subList(0, Math.min(6 - candidates.size(), combined.size())));
+        if (playlist != null && !candidates.contains(playlist)) {
+            candidates.set(candidates.size() - 1, playlist);
+        }
         return candidates;
+    }
+
+    private static JSONObject firstPlaylist(ArrayList<JSONObject> sources) {
+        for (JSONObject source : sources) {
+            if (MimeTypes.APPLICATION_M3U8.equals(source.optString("mimeType"))) return source;
+        }
+        return null;
     }
 
     private static double formatNumber(PyObject format, String key) {

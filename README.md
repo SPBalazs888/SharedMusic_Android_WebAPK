@@ -2,7 +2,7 @@
 
 A SharedMusicban saját zenekönyvtárat állíthatsz össze, böngészheted az ismerőseid zenéit, és együtt hallgathattok egy számot. Közös hallgatáskor a megosztó vezérli a lejátszást, a másik készülék pedig követi a számváltást, a szünetet és a pozíciót.
 
-**Verzió 27.6** · Android 7.0 vagy újabb · 64 bites `arm64-v8a` vagy `x86_64` készülék
+**Verzió 27.9** · Android 7.0 vagy újabb · 64 bites `arm64-v8a` vagy `x86_64` készülék
 
 ## APK készítése Windows alatt
 
@@ -30,6 +30,8 @@ Eltérő aláírással a korábbi APK nem frissíthető közvetlenül. Eltávol�
 | YouTube-link | Az APK-ba épített yt-dlp keres hangforrást, a Media3 ExoPlayer játssza le. | Internetkapcsolat szükséges. A lejátszás nem ment külön hangfájlt. |
 
 A 27.6-os verzió először külön hangsávot keres. Ha az nem érhető el vagy nem indul el, közös kép- és hangfolyamból is lejátszhatja a hangot. A videósáv ilyenkor ki van kapcsolva, de az adatforgalom nagyobb lehet. A lejátszó HLS-forrásokat is kezel. Az elérhető formátumok YouTube-linkenként változhatnak.
+
+HTTP 403 esetén a 27.9-es verzió a tartalék források után ellenőrzött HLS-forrást keres. Ebben a körben csak a yt-dlp által ellenőrzött kiválasztott forrást adja át a lejátszónak. Ismétlődő kérés vagy a kiválasztott forrás lejátszási hibája esetén továbblép a következő kliensre. A videósáv kikapcsolva marad. Ha nincs elérhető hangforrás, a lejátszás leáll.
 
 ## Közös hallgatás és felhő
 

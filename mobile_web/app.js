@@ -28,7 +28,7 @@ const state = {
   tracks: [], queue: [], currentIndex: -1, currentTrack: null, currentObjectUrl: null,
   editingTrackId: null, isPlaying: false, followingOwnerId: null, followRequestId: null,
   hostRequestId: null, hostSharing: false, lastSessionUpdated: '', lastSessionTrack: '',
-  wantsPlayback: false, nextClient: 0,
+  wantsPlayback: false, nextClient: 0, youtubeRecovery: null,
   toastTimer: null, presenceTimer: null, requestTimer: null, playerTimer: null, searchSequence: 0,
   lastNativeMediaPositionSecond: -1,
   sessionTimer: null, searchTimer: null, offlineMode: false, downloadedKeys: new Set(),
@@ -74,7 +74,7 @@ function postNativeMediaMessage(event, payload = {}) {
     return false;
   }
 }
-function resolveYoutubeWithAndroid(url, clientStart = 0) {
+function resolveYoutubeWithAndroid(url, clientStart = 0, verifySelected = false) {
   const bridge = window.SharedMusicNative;
   if (!bridge || typeof bridge.postMessage !== 'function') {
     return Promise.reject(new Error('A beépített yt-dlp híd nem érhető el. Ellenőrizd, hogy a legújabb SharedMusic APK fut-e.'));
@@ -87,7 +87,7 @@ function resolveYoutubeWithAndroid(url, clientStart = 0) {
     }, 180000);
     nativeYtDlpRequests.set(requestId, { resolve, reject, timeout });
     try {
-      bridge.postMessage(JSON.stringify({ type: 'youtubeResolve', requestId, url, clientStart }));
+      bridge.postMessage(JSON.stringify({ type: 'youtubeResolve', requestId, url, clientStart, verifySelected }));
     } catch (error) {
       clearTimeout(timeout);
       nativeYtDlpRequests.delete(requestId);
@@ -1768,6 +1768,7 @@ function failYoutubePlayback(status, message) {
 }
 
 function releaseYoutube() {
+  state.youtubeRecovery = null;
   if (state.nativeYoutubeActive) postNativeMediaMessage('nativeYoutubeControl', { action: 'stop' });
   state.nativeYoutubeActive = state.youtubeIframeActive = false;
   state.nativeYoutubePosition = state.nativeYoutubeDuration = 0;
@@ -1799,14 +1800,30 @@ async function resetPlayback(publish = true) {
   if (publish) await publishHostSession(true);
 }
 
-async function startNativeStream(song, request, clientStart = 0) {
-  const resolved = await resolveYoutubeWithAndroid(song.url, clientStart);
-  if (request !== state.playSequence) return;
+async function startNativeStream(song, request, clientStart = 0, refresh = false) {
+  const recovery = state.youtubeRecovery ??= { attempted: new Set(), forbidden: false, refreshed: false };
+  const resolved = await resolveYoutubeWithAndroid(song.url, clientStart, refresh);
+  if (request !== state.playSequence || state.youtubeRecovery !== recovery) return;
+  const sources = resolved.candidates.length ? resolved.candidates : [{ url: resolved.url }];
+  // The same URL with different request headers can still be valid.
+  const signature = item => JSON.stringify([item.url, { ...resolved.headers, ...item.headers }]);
+  const candidates = sources.filter(item => !recovery.attempted.has(signature(item)));
+  const nextClient = Number.isInteger(resolved.nextClient) && resolved.nextClient > clientStart && resolved.nextClient < 4
+    ? resolved.nextClient : 0;
+  if (!candidates.length) {
+    // Every request in a failed batch has already been tried by Media3.
+    if (nextClient) {
+      return startNativeStream(song, request, nextClient, refresh);
+    }
+    throw new Error('A YouTube nem adott új hangforrást.');
+  }
+  for (const item of candidates) recovery.attempted.add(signature(item));
   state.nativeYoutubeActive = true;
-  state.nextClient = resolved.nextClient;
+  // A successful probe does not guarantee Media3 can open the stream.
+  state.nextClient = nextClient;
   if (!postNativeMediaMessage('nativeYoutubePlay', {
-    sequence: request, url: resolved.proxyUrl || resolved.url,
-    headers: resolved.headers, candidates: resolved.candidates,
+    sequence: request, url: candidates[0].url,
+    headers: resolved.headers, candidates,
     seconds: state.nativeYoutubePosition, playing: state.wantsPlayback,
     volume: state.muted ? 0 : state.volume
   })) throw new Error('Az Android natív hanglejátszója nem érhető el.');
@@ -2062,7 +2079,7 @@ $('#seekSlider').addEventListener('change', event => setCurrentTime(Number(event
 window.addEventListener('sharedmusic-native-player', async event => {
   const detail = event.detail || {};
   if (!state.nativeYoutubeActive || detail.sequence !== state.playSequence) return;
-  if (detail.event === 'fallback' || (detail.event === 'error' && detail.retryable && state.nextClient > 0)) {
+  if (detail.event === 'fallback' || (detail.event === 'error' && detail.retryable)) {
     if (Number.isFinite(detail.position)) state.nativeYoutubePosition = detail.position;
     confirmYoutubePlayback(false);
   }
@@ -2080,15 +2097,29 @@ window.addEventListener('sharedmusic-native-player', async event => {
   if (detail.event === 'ended') { releaseYoutube(); state.isPlaying = false; if (state.repeatCurrent && state.currentTrack) playTrack(state.currentTrack, state.currentIndex); else playNext(); }
   if (detail.event === 'error') {
     const request = state.playSequence;
-    if (detail.retryable && state.nextClient > 0) {
-      setPlayerStatus('YouTube · hangforrás újrapróbálása…');
-      try { await startNativeStream(state.currentTrack, request, state.nextClient); return; }
-      catch (error) {
-        if (request !== state.playSequence) return;
-        // A later client's format error should not hide the original playback failure.
-        console.warn('[SharedMusic] Tartalék hangforrás:', error.message);
-        if (!detail.message) detail.message = error.message;
+    const recovery = state.youtubeRecovery;
+    if (detail.retryable && recovery) {
+      // Older WebViews can receive the HTTP status only in the exception text.
+      recovery.forbidden ||= detail.forbidden === true ||
+        /InvalidResponseCodeException:\s*Response code:\s*403\b/i.test(detail.message || '');
+      if (state.nextClient > 0) {
+        setPlayerStatus('YouTube · hangforrás újrapróbálása…');
+        try { await startNativeStream(state.currentTrack, request, state.nextClient, recovery.refreshed); return; }
+        catch (error) {
+          if (request !== state.playSequence || recovery !== state.youtubeRecovery) return;
+          if (!detail.message) detail.message = error.message;
+        }
       }
+      // A signed URL can expire. Re-resolve once, without restarting the client loop.
+      if (recovery.forbidden && !recovery.refreshed) {
+        recovery.refreshed = true;
+        setPlayerStatus('YouTube · hangforrás frissítése…');
+        try { await startNativeStream(state.currentTrack, request, 0, true); return; }
+        catch (error) {
+          if (request !== state.playSequence || recovery !== state.youtubeRecovery) return;
+        }
+      }
+      if (recovery.forbidden) detail.message = 'A YouTube megtagadta a hangfolyam elérését (HTTP 403).';
     }
     await failYoutubePlayback('Natív lejátszási hiba', detail.message || 'Lejátszási hiba');
   }
