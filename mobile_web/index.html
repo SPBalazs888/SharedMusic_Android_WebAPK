@@ -12,7 +12,7 @@
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
   <link rel="icon" type="image/png" href="icons/icon-192.png">
-  <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="styles.css?v=40">
   <title>SharedMusic</title>
 </head>
 <body>
@@ -30,6 +30,7 @@
         <label id="usernameField" class="hidden">Felhasználónév<input id="authUsername" type="text" autocomplete="nickname" maxlength="32" placeholder="Válassz felhasználónevet"></label>
         <button id="authSubmit" class="button primary large" type="submit">Bejelentkezés</button>
       </form>
+      <button id="openOffline" class="button secondary full" type="button">Offline mód · letöltött zenék</button>
       <button id="authModeToggle" class="text-button" type="button">Még nincs fiókod? Regisztráció</button>
       <p class="tiny muted">Online fiókfunkciókhoz internet szükséges. A korábban letöltött zenék offline is lejátszhatók.</p>
     </div>
@@ -103,6 +104,11 @@
           <button id="enableNotificationsButton" class="button secondary full" type="button">Értesítések engedélyezése</button><button id="logoutButton" class="button danger full">Kijelentkezés</button>
         </div>
         <div class="profile-card storage-card">
+          <div id="folderSettings" class="hidden">
+            <h2>Exportálás</h2>
+            <button type="button" class="button secondary full" id="chooseFolder">Mentési mappa kiválasztása</button>
+            <button type="button" class="text-button" id="clearFolder">Mindig kérdezze meg a mentés helyét</button>
+          </div>
           <h2>Offline zenék</h2><p id="offlineStorageSummary" class="muted">A telefonon tárolt letöltések betöltése…</p><p class="tiny muted">A zenék az alkalmazás saját, tartós telefonos tárhelyére kerülnek. A letöltött számoknál a ↧ gombbal külön fájlként is kimentheted őket a telefon fájljai közé.</p>
         </div>
       </section>
@@ -116,7 +122,7 @@
 
     <aside id="playerDock" class="player-dock hidden" aria-label="Zenelejátszó">
       <div id="youtubePlayerBox" class="youtube-player-box hidden"><div id="youtubePlayerFrame"></div></div>
-      <div class="player-track"><div class="cover-art">♫</div><div class="player-track-text"><strong id="playerTitle">Nincs lejátszás</strong><span id="playerArtist">Válassz egy zenét</span><small id="playerStatus" class="player-status">Készen áll</small></div><button id="playerClose" class="icon-button" aria-label="Lejátszó bezárása">×</button></div>
+      <div class="player-track"><div class="cover-art">♫</div><div class="player-track-text"><button id="collapsePlayer" type="button" aria-expanded="true" aria-label="Lejátszó összecsukása">⌄</button><strong id="playerTitle">Nincs lejátszás</strong><span id="playerArtist">Válassz egy zenét</span><small id="playerStatus" class="player-status">Készen áll</small></div><button id="playerClose" class="icon-button" aria-label="Lejátszó bezárása">×</button></div>
       <div class="player-progress"><span id="currentTime">0:00</span><input id="seekSlider" type="range" min="0" max="1000" value="0" aria-label="Lejátszási pozíció"><span id="totalTime">0:00</span></div>
       <div class="player-controls"><button id="previousButton" class="player-side" aria-label="Előző szám">|◀</button><button id="playPauseButton" class="play-main" aria-label="Lejátszás">▶</button><button id="nextButton" class="player-side" aria-label="Következő szám">▶|</button><button id="stopButton" class="player-side" aria-label="Leállítás">■</button><button id="repeatButton" class="player-side" aria-label="Egy szám ismétlése" aria-pressed="false">↻</button><button id="volumeButton" class="player-side" aria-label="Némítás">♫</button></div>
       <div class="volume-row"><span>Hangerő</span><input id="volumeSlider" type="range" min="0" max="100" value="75" aria-label="Hangerő"><strong id="volumeValue">75%</strong></div>
@@ -145,8 +151,8 @@
     <div class="dialog-card lyrics-dialog-card">
       <div class="dialog-heading"><div><div class="eyebrow">ZENESZÖVEG</div><h2 id="lyricsTitle">Dalszöveg</h2><p id="lyricsArtist" class="muted lyrics-artist"></p></div><button class="icon-button" type="button" data-close-dialog="lyricsDialog" aria-label="Bezárás">×</button></div>
       <p id="lyricsStatus" class="tiny muted">Dalszöveg betöltése…</p>
-      <div id="lyricsContent" class="lyrics-content"><div class="empty-state">Válassz egy zeneszámot.</div></div>
-      <div class="dialog-actions"><button id="exportLyricsButton" class="button secondary" type="button" disabled>Dalszöveg mentése (.LRC / .TXT)</button></div>
+      <div id="lyricsContent" tabindex="0" class="lyrics-content"><div class="empty-state">Válassz egy zeneszámot.</div></div>
+      <div class="dialog-actions"><label class="button secondary">Saját fájl<input type="file" id="lyricsFile" class="hidden" accept=".lrc,.txt,.srt,.vtt,text/*"></label><button id="exportLyricsButton" class="button secondary" type="button" disabled>Mentés</button></div>
     </div>
   </dialog>
 
@@ -163,7 +169,7 @@
   </dialog>
 
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.js"></script>
-  <script type="module" src="app.js?v=35"></script>
+  <script type="module" src="app.js?v=40"></script>
   <script>
     // The Android WebView keeps this PWA service worker so its app shell and
     // Supabase browser SDK can be reused after the first successful online run.

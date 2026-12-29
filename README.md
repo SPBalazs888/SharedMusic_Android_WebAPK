@@ -2,7 +2,7 @@
 
 A SharedMusicban saját zenekönyvtárat állíthatsz össze, böngészheted az ismerőseid zenéit, és együtt hallgathattok egy számot. Közös hallgatáskor a megosztó vezérli a lejátszást, a másik készülék pedig követi a számváltást, a szünetet és a pozíciót.
 
-**Verzió 27.6** · Android 7.0 vagy újabb · 64 bites `arm64-v8a` vagy `x86_64` készülék
+**Verzió 28.0** · Android 7.0 vagy újabb · 64 bites `arm64-v8a` vagy `x86_64` készülék
 
 ## APK készítése Windows alatt
 
@@ -27,9 +27,11 @@ Eltérő aláírással a korábbi APK nem frissíthető közvetlenül. Eltávol�
 | --- | --- | --- |
 | Közvetlen hangfájllink | A beépített webes lejátszó kezeli. | A saját könyvtárból menthető, ha a forrás engedi a letöltést. |
 | Helyben mentett szám | Az alkalmazás a helyi példányt használja először. | Internet nélkül is lejátszható, ha az alkalmazás már betöltötte a szükséges fájlokat. |
-| YouTube-link | Az APK-ba épített yt-dlp keres hangforrást, a Media3 ExoPlayer játssza le. | Internetkapcsolat szükséges. A lejátszás nem ment külön hangfájlt. |
+| YouTube-link | Az APK-ba épített yt-dlp keres hangforrást, a Media3 ExoPlayer játssza le. | A letöltés gomb külön HTTPS-hangsávot keres. HLS vagy csak kombinált forrás esetén az offline mentés nem érhető el. |
 
 A 27.6-os verzió először külön hangsávot keres. Ha az nem érhető el vagy nem indul el, közös kép- és hangfolyamból is lejátszhatja a hangot. A videósáv ilyenkor ki van kapcsolva, de az adatforgalom nagyobb lehet. A lejátszó HLS-forrásokat is kezel. Az elérhető formátumok YouTube-linkenként változhatnak.
+
+HTTP 403 esetén a 27.9-es verzió a tartalék források után ellenőrzött HLS-forrást keres. Ebben a körben csak a yt-dlp által ellenőrzött kiválasztott forrást adja át a lejátszónak. Ismétlődő kérés vagy a kiválasztott forrás lejátszási hibája esetén továbblép a következő kliensre. A videósáv kikapcsolva marad. Ha nincs elérhető hangforrás, a lejátszás leáll.
 
 ## Közös hallgatás és felhő
 
@@ -48,8 +50,21 @@ A [database](database/) mappa SQL-fájljai meglévő adatbázist módosítanak. 
 | [mobile_backend](mobile_backend/) | Külön telepíthető, opcionális Python-médiaszerver |
 | [database](database/) | Supabase-adatbázisfrissítések és jogosultsági szabályok |
 
-## Ellenőrzési állapot
+## Használat telefonon
 
-A legutóbbi helyi futtatáson 42 böngészős ellenőrzés sikerült. A közvetlen és a helyi lejátszást néma teszthanggal, az Android-lejátszó és a Supabase visszajelzéseit szimulációval ellenőriztük.
+- Az alsó lejátszó a cím melletti nyíllal összecsukható. A lista végén a lejátszó méretének megfelelő hely marad.
+- Az **Offline mód** az utoljára gyorsítótárazott könyvtár helyi letöltéseit nyitja meg bejelentkezés nélkül. Közösen használt telefonon a kijelentkezés után is hozzáférhetnek ezekhez a fájlokhoz.
+- A **Profil → Exportálás** alatt kiválaszthatod az exportált fájlok alapértelmezett mappáját. A lejátszó a saját tárhelyén tartja az offline példányokat. A ↧ gomb külön másolatot ment.
+- A **Dalszöveg** először a mentett változatot keresi. Kézi görgetés után tíz másodpercig szünetel a középre igazítás. A **Saját fájl** LRC, TXT, SRT és VTT formátumot fogad 1 MB-ig.
+- A közös hallgatás követője számvégén megvárja a megosztó állapotát. Leváláskor visszaáll a korábbi rendezés és ismétlés.
 
-A tesztkörnyezetből hiányzott az Android SDK 36, ezért a teljes APK-fordítás, a telefonos YouTube-lejátszás és a két készülék közötti élő szinkron még nincs igazolva.
+## Fordítás és ellenőrzés
+
+A [GitHub Actions munkafolyamat](.github/workflows/android.yml) a felsorolt fájlokat érintő pull request esetén vagy kézi indítással tesztel és hibakeresési APK-t készít. A sikeres futás után a SharedMusic-debug csomagból tölthető le az app-debug.apk. A debug változat külön alkalmazásként települ. A kiadási változat elkészítéséhez a fenti Windows-lépéseket használd.
+
+A projekt gyökerében Node.js 22 vagy újabb verzióval futtathatók a tesztek.
+
+- `node --test tests/*.test.cjs` ellenőrzi a lejátszási hibakezelést, a munkamenet megújítását, a másoláshoz használt linkazonosítást, a lapozást, az időzítést és a szinkronizálást.
+- `node tests/mobile-browser.cjs` négy képernyőszélességen tesztel helyi néma WAV-fájllal, IndexedDB-vel és internetes szolgáltatások nélkül. Windows alatt az Edge böngészőt használja. Más Chromium-alapú böngészőhöz állítsd be a CHROME_BIN változót.
+
+Telefonon ellenőrizendő a natív yt-dlp és Media3 lejátszása, az Android mappaválasztója, az értesítési vezérlés lezárt képernyőn és az élő PC–Android szinkron mindkét irányban.

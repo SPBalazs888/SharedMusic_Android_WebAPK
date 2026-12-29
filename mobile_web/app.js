@@ -1,17 +1,42 @@
 // Supabase JS UMD verzióját az index.html tölti be előzetesen; így az app nem áll le ESM/CDN betöltési hiba miatt.
 const createClient = window.supabase?.createClient;
-if (typeof createClient !== 'function') {
-  document.getElementById('toast').textContent = 'Nem sikerült betölteni a Supabase modult. Ellenőrizd az internetkapcsolatot, majd frissítsd az oldalt.';
-  document.getElementById('toast').className = 'toast show error';
-  throw new Error('Supabase UMD modul nem érhető el.');
-}
+// The bundled player and IndexedDB remain usable if the CDN is unavailable.
+const cloudAvailable = typeof createClient === 'function';
+const localAuth = {
+  onAuthStateChange() {},
+  async getSession() { return { data: { session: null } }; }
+};
 
 // A mobilos kliens ugyanahhoz a Supabase-projekthez kapcsolódik, mint a PC-s verzió.
 const SUPABASE_URL = 'https://qenyelfbfabzgqmziepg.supabase.co';
 const SUPABASE_KEY = 'sb_publishable_RFBbc_ZeBFKcZ6wMzhUPsA_wN3O7G7s';
-const supabase = createClient(SUPABASE_URL, SUPABASE_KEY, {
+// Only retry a rejected REST request. Never retry auth requests or change accounts.
+let refreshingSession;
+async function cloudFetch(input, init) {
+  const request = new Request(input, init);
+  if (!request.url.startsWith(SUPABASE_URL + '/rest/v1/')) return fetch(request);
+  const originalOwner = state.user?.id;
+  const retry = request.clone();
+  const response = await fetch(request);
+  if (response.status !== 401 || !originalOwner || state.user?.id !== originalOwner || state.localOnly) return response;
+  const error = await response.clone().json().catch(() => null);
+  if (!/jwt expired|expired jwt|token (?:has )?expired/i.test(error?.message || '')) return response;
+  const ownerId = originalOwner;
+  const { data } = await supabase.auth.getSession();
+  let session = data?.session;
+  if (session?.user?.id !== ownerId) return response;
+  if (retry.headers.get('authorization') === 'Bearer ' + session.access_token) {
+    refreshingSession ??= supabase.auth.refreshSession().finally(() => { refreshingSession = null; });
+    session = (await refreshingSession).data?.session;
+  }
+  if (!session?.access_token || session.user.id !== ownerId || state.user?.id !== ownerId) return response;
+  retry.headers.set('authorization', 'Bearer ' + session.access_token);
+  return fetch(retry);
+}
+const supabase = cloudAvailable ? createClient(SUPABASE_URL, SUPABASE_KEY, {
+  global: { fetch: cloudFetch },
   auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true }
-});
+}) : { auth: localAuth };
 
 const $ = (selector, root = document) => root.querySelector(selector);
 const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
@@ -28,7 +53,7 @@ const state = {
   tracks: [], queue: [], currentIndex: -1, currentTrack: null, currentObjectUrl: null,
   editingTrackId: null, isPlaying: false, followingOwnerId: null, followRequestId: null,
   hostRequestId: null, hostSharing: false, lastSessionUpdated: '', lastSessionTrack: '',
-  wantsPlayback: false, nextClient: 0,
+  wantsPlayback: false, nextClient: 0, youtubeRecovery: null,
   toastTimer: null, presenceTimer: null, requestTimer: null, playerTimer: null, searchSequence: 0,
   lastNativeMediaPositionSecond: -1,
   sessionTimer: null, searchTimer: null, offlineMode: false, downloadedKeys: new Set(),
@@ -74,7 +99,7 @@ function postNativeMediaMessage(event, payload = {}) {
     return false;
   }
 }
-function resolveYoutubeWithAndroid(url, clientStart = 0) {
+function resolveYoutubeWithAndroid(url, clientStart = 0, verifySelected = false, offlineCopy = false) {
   const bridge = window.SharedMusicNative;
   if (!bridge || typeof bridge.postMessage !== 'function') {
     return Promise.reject(new Error('A beépített yt-dlp híd nem érhető el. Ellenőrizd, hogy a legújabb SharedMusic APK fut-e.'));
@@ -87,7 +112,7 @@ function resolveYoutubeWithAndroid(url, clientStart = 0) {
     }, 180000);
     nativeYtDlpRequests.set(requestId, { resolve, reject, timeout });
     try {
-      bridge.postMessage(JSON.stringify({ type: 'youtubeResolve', requestId, url, clientStart }));
+      bridge.postMessage(JSON.stringify({ type: 'youtubeResolve', requestId, url, clientStart, verifySelected, offlineCopy }));
     } catch (error) {
       clearTimeout(timeout);
       nativeYtDlpRequests.delete(requestId);
@@ -178,6 +203,8 @@ function escapeHtml(value = '') {
 }
 function showToast(message, type = 'ok') {
   const el = $('#toast');
+  const host = $('dialog[open]') || document.body;
+  if (el && el.parentNode !== host) host.appendChild(el);
   if (!el) {
     console.error('[SharedMusic] Toast elem nem található:', message);
     return;
@@ -207,17 +234,18 @@ function formatTime(seconds) {
   const n = Math.floor(Number(seconds));
   return `${Math.floor(n / 60)}:${String(n % 60).padStart(2, '0')}`;
 }
+const addedDate = new Intl.DateTimeFormat('hu-HU', { year: 'numeric', month: 'short', day: '2-digit' });
 function formatAdded(value) {
   if (!value) return '';
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return String(value).slice(0, 10);
-  return new Intl.DateTimeFormat('hu-HU', { year: 'numeric', month: 'short', day: '2-digit' }).format(date);
+  return addedDate.format(date);
 }
 function youtubeId(url) {
   try {
     const u = new URL(url);
-    if (u.hostname.includes('youtu.be')) return u.pathname.split('/').filter(Boolean)[0] || null;
-    if (u.hostname.includes('youtube.com') || u.hostname.includes('youtube-nocookie.com')) {
+    if (['youtu.be', 'www.youtu.be'].includes(u.hostname)) return u.pathname.split('/').filter(Boolean)[0] || null;
+    if (/(^|\.)youtube(-nocookie)?\.com$/.test(u.hostname)) {
       return u.searchParams.get('v') || u.pathname.match(/\/(?:embed|shorts|live)\/([^/?]+)/)?.[1] || null;
     }
   } catch (_) {}
@@ -273,7 +301,8 @@ async function idbRequest(storeName, mode, action) {
     let request;
     try { request = action(store); }
     catch (error) { reject(error); return; }
-    request.onsuccess = () => resolve(request.result);
+    tx.oncomplete = () => resolve(request.result);
+    tx.onabort = () => reject(tx.error || new Error('A mentés megszakadt.'));
     request.onerror = () => reject(request.error || new Error('Helyi tárhelyhiba.'));
   });
 }
@@ -283,20 +312,32 @@ const idbPut = (store, value) => idbRequest(store, 'readwrite', s => s.put(value
 const idbDelete = (store, key) => idbRequest(store, 'readwrite', s => s.delete(key));
 async function cacheOwnTracks(tracks) {
   if (!state.user) return;
-  const oldRows = await idbGetAll(TRACK_STORE).catch(() => []);
-  const prefix = `${state.user.id}:`;
-  for (const old of oldRows) if (old.key.startsWith(prefix)) await idbDelete(TRACK_STORE, old.key).catch(() => {});
-  for (const song of tracks) await idbPut(TRACK_STORE, { key: trackKey(state.user.id, song.id), userId: state.user.id, song });
-  await idbPut(META_STORE, { key: `profile:${state.user.id}`, profile: state.profile || null });
+  const userId = state.user.id, profile = state.profile;
+  const db = await openOfflineDb();
+  // One transaction keeps the previous snapshot intact on quota errors.
+  await new Promise((resolve, reject) => {
+    const tx = db.transaction([TRACK_STORE, META_STORE], 'readwrite');
+    tx.oncomplete = resolve;
+    tx.onabort = () => reject(tx.error);
+    const store = tx.objectStore(TRACK_STORE);
+    store.delete(IDBKeyRange.bound(userId + ':', userId + ';', false, true));
+    for (const song of tracks) store.put({ key: trackKey(userId, song.id), userId, song });
+    tx.objectStore(META_STORE).put({ key: 'profile:' + userId, profile });
+  });
+  localStorage.setItem('sharedmusic.lastLibrary', userId);
 }
 async function loadCachedOwnTracks() {
   if (!state.user) return [];
+  const userId = state.user.id;
   const rows = await idbGetAll(TRACK_STORE).catch(() => []);
+  if (state.user?.id !== userId) return [];
   return rows.filter(row => String(row.userId) === String(state.user.id)).map(row => row.song);
 }
 async function refreshDownloadedKeys() {
   if (!state.user) return;
+  const userId = state.user.id;
   const rows = await idbGetAll(AUDIO_STORE).catch(() => []);
+  if (state.user?.id !== userId) return;
   state.downloadedKeys = new Set(rows.filter(row => String(row.userId) === String(state.user.id)).map(row => String(row.trackId)));
   updateStorageSummary(rows);
 }
@@ -312,11 +353,22 @@ async function updateStorageSummary(allRows = null) {
 }
 async function getOfflineAudio(song) {
   if (!state.user || !song?.id) return null;
-  return idbGet(AUDIO_STORE, trackKey(state.user.id, song.id)).catch(() => null);
+  const record = await idbGet(AUDIO_STORE, trackKey(state.user.id, song.id)).catch(() => null);
+  return record?.url && canonicalLink(record.url) !== canonicalLink(song.url) ? null : record;
 }
 
 function parseMobileLyrics(content, format = '') {
   const entries = [];
+  if (/^(srt|vtt)$/i.test(format)) {
+    const seconds = stamp => stamp.replace(',', '.').split(':').reduce((n, part) => n * 60 + Number(part), 0);
+    for (const cue of content.replace(/\r/g, '').split(/\n[ \t]*\n/)) {
+      const match = cue.match(/^(\d+(?::\d+){1,2}[.,]\d+)\s*-->[^\n]*\n([\s\S]+)/m);
+      if (!match) continue;
+      const text = match[2].replace(/<[^>]+>/g, '').trim();
+      if (text) entries.push({ time: Math.round(seconds(match[1]) * 1000) / 1000, text });
+    }
+    return entries.sort((a, b) => a.time - b.time);
+  }
   const lrcTag = /\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?\]/g;
   const lines = String(content || '').replace(/^\uFEFF/, '').replace(/\r/g, '').split('\n');
   for (const raw of lines) {
@@ -349,7 +401,7 @@ function parseMobileLyrics(content, format = '') {
 function renderLyricsContent(song, content, format = 'txt', source = '') {
   state.lyricsSongId = String(song.id);
   state.lyricsContent = String(content || '');
-  state.lyricsFormat = format === 'lrc' ? 'lrc' : 'txt';
+  state.lyricsFormat = format;
   state.lyricsEntries = parseMobileLyrics(state.lyricsContent, state.lyricsFormat);
   state.activeLyricIndex = -1;
   $('#lyricsTitle').textContent = song.title || 'Dalszöveg';
@@ -378,11 +430,37 @@ function updateLyricsPosition(seconds) {
   if (!line) return;
   line.classList.add('active');
   const container = $('#lyricsContent');
+  if (Date.now() < followAfter) return;
   const top = line.offsetTop - container.offsetTop;
   container.scrollTo({ top: Math.max(0, top - container.clientHeight / 2 + line.offsetHeight / 2), behavior: 'smooth' });
 }
 
+let followAfter = 0, followTimer, lyricRequest = 0, retryLyricsAt = 0;
+const lyricsPanel = $('#lyricsContent');
+function deferLyricsFollow() {
+  followAfter = Date.now() + 10000;
+  clearTimeout(followTimer);
+  followTimer = setTimeout(() => {
+    state.activeLyricIndex = -1;
+    updateLyricsPosition(getCurrentTime());
+  }, 10010);
+}
+for (const event of ['touchmove', 'wheel', 'keydown']) {
+  lyricsPanel.addEventListener(event, deferLyricsFollow, { passive: true });
+}
+function lyricsKey(song) {
+  return JSON.stringify(['lyrics', state.user.id, song.id, song.url, song.artist, song.title]);
+}
 async function fetchLyricsForSong(song) {
+  const key = lyricsKey(song);
+  const cached = await idbGet(META_STORE, key).catch(() => null);
+  if (cached?.lyrics) return cached.lyrics;
+  if (state.offlineMode || !navigator.onLine || Date.now() < retryLyricsAt) return null;
+  const lyrics = await queryLyrics(song);
+  if (lyrics) await idbPut(META_STORE, { key, lyrics }).catch(() => {});
+  return lyrics;
+}
+async function queryLyrics(song) {
   const title = String(song?.title || '').trim();
   const artist = String(song?.artist || '').trim();
   if (!title || !artist || !navigator.onLine) return null;
@@ -398,7 +476,11 @@ async function fetchLyricsForSong(song) {
         method: 'GET', headers: { Accept: 'application/json' }, signal: controller.signal
       });
       if (response.status === 404) return null;
-      if (response.status === 429) throw new Error('Az LRCLIB átmeneti lekérési korlátot jelzett. Próbáld újra később.');
+      if (response.status === 429) {
+        const delay = response.headers.get('Retry-After') || '60';
+        retryLyricsAt = /^\d+$/.test(delay) ? Date.now() + Number(delay) * 1000 : Date.parse(delay) || Date.now() + 60000;
+        throw new Error('Az LRCLIB átmenetileg korlátozza a kéréseket. Próbáld később.');
+      }
       if (!response.ok) throw new Error(`Az LRCLIB HTTP ${response.status} hibát adott.`);
       return await response.json();
     } finally { clearTimeout(timeout); }
@@ -443,6 +525,10 @@ async function fetchLyricsForSong(song) {
 async function openLyricsDialog() {
   const song = state.currentTrack;
   if (!song) { showToast('Előbb indíts el egy zeneszámot.', 'error'); return; }
+  const request = ++lyricRequest;
+  clearTimeout(followTimer);
+  followAfter = 0;
+  state.lyricsEntries = [];
   const dialog = $('#lyricsDialog');
   $('#lyricsTitle').textContent = song.title || 'Dalszöveg';
   $('#lyricsArtist').textContent = song.artist || 'Ismeretlen előadó';
@@ -452,35 +538,42 @@ async function openLyricsDialog() {
   if (!dialog.open) dialog.showModal();
 
   const local = await getOfflineAudio(song);
-  if (String(state.currentTrack?.id) !== String(song.id)) return;
-  if (local?.lyricsContent) {
-    renderLyricsContent(song, local.lyricsContent, local.lyricsFormat || 'txt', local.lyricsSource || 'Letöltött példány');
-    updateLyricsPosition(getCurrentTime());
-    return;
-  }
-  if (!navigator.onLine || state.offlineMode) {
-    $('#lyricsStatus').textContent = 'Offline állapot';
-    $('#lyricsContent').innerHTML = '<div class="empty-state">Ehhez a számhoz nem mentettél le dalszöveget. A zenét továbbra is offline le tudod játszani.</div>';
-    return;
-  }
+  if (request !== lyricRequest || state.currentTrack !== song) return;
   try {
-    const result = await fetchLyricsForSong(song);
-    if (String(state.currentTrack?.id) !== String(song.id)) return;
+    const saved = await idbGet(META_STORE, lyricsKey(song)).catch(() => null);
+    const result = saved?.lyrics || (local?.lyricsContent
+      ? { content: local.lyricsContent, format: local.lyricsFormat || 'txt', source: local.lyricsSource || 'Helyi mentés' }
+      : await fetchLyricsForSong(song));
+    if (request !== lyricRequest || state.currentTrack !== song) return;
     if (!result) {
       $('#lyricsStatus').textContent = 'Nincs mentett dalszöveg';
       $('#lyricsContent').innerHTML = '<div class="empty-state">Ehhez a zeneszámhoz még nincs korábban letöltött dalszöveg. A már lementett dalszövegek továbbra is offline is megjelennek.</div>';
       return;
     }
-    const updated = local ? { ...local, lyricsContent: result.content, lyricsFormat: result.format, lyricsSource: 'LRCLIB' } : null;
-    if (updated) await idbPut(AUDIO_STORE, updated);
-    renderLyricsContent(song, result.content, result.format, 'LRCLIB');
+    renderLyricsContent(song, result.content, result.format, result.source);
     updateLyricsPosition(getCurrentTime());
   } catch (error) {
+    if (request !== lyricRequest || state.currentTrack !== song) return;
     $('#lyricsStatus').textContent = 'A dalszöveg nem tölthető be';
     $('#lyricsContent').innerHTML = `<div class="empty-state">${escapeHtml(error.message)}</div>`;
   }
 }
 
+$('#lyricsFile').addEventListener('change', async event => {
+  const file = event.target.files[0], song = state.currentTrack;
+  event.target.value = '';
+  if (!file || !song) return;
+  const format = file.name.split('.').pop().toLowerCase();
+  try {
+    if (!['lrc','txt','srt','vtt'].includes(format) || file.size > 1048576) throw new Error('Legfeljebb 1 MB-os LRC, TXT, SRT vagy VTT fájlt válassz.');
+    const content = await file.text();
+    if (state.currentTrack !== song) return;
+    if (!parseMobileLyrics(content, format).length) throw new Error('Nincs olvasható sor a fájlban.');
+    ++lyricRequest;
+    await idbPut(META_STORE, { key: lyricsKey(song), lyrics: { content, format, source: 'Saját fájl' } });
+    if (state.currentTrack === song) openLyricsDialog();
+  } catch (error) { $('#lyricsStatus').textContent = error.message; }
+});
 $('#lyricsButton').addEventListener('click', openLyricsDialog);
 
 // Android APK bridge: export large offline files in bounded chunks instead of
@@ -512,9 +605,9 @@ async function saveBlobToAndroid(blob, filename, mimeType) {
 $('#exportLyricsButton').addEventListener('click', async () => {
   if (!state.lyricsContent || !state.currentTrack || state.lyricsSongId !== String(state.currentTrack.id)) return;
   const safe = `${state.currentTrack.artist ? state.currentTrack.artist + ' - ' : ''}${state.currentTrack.title || 'SharedMusic'}`.replace(/[\\/:*?"<>|]+/g, '_').slice(0, 120);
-  const extension = state.lyricsFormat === 'lrc' ? '.lrc' : '.txt';
+  const extension = '.' + state.lyricsFormat;
   const file = new File([state.lyricsContent], `${safe}${extension}`, { type: 'text/plain;charset=utf-8' });
-  if (await saveBlobToAndroid(file, file.name, file.type)) { showToast('Valaszd ki, hova mented a dalszoveget.'); return; }
+  if (await saveBlobToAndroid(file, file.name, file.type)) { showToast('Mentés folyamatban…'); return; }
   try {
     if (navigator.canShare?.({ files: [file] }) && navigator.share) {
       await navigator.share({ files: [file], title: `${state.currentTrack.title || 'SharedMusic'} – dalszöveg` });
@@ -564,13 +657,41 @@ $('#authForm').addEventListener('submit', async event => {
   finally { button.disabled = false; button.textContent = signupMode ? 'Fiók létrehozása' : 'Bejelentkezés'; }
 });
 
-async function startApp(user) {
+$('#openOffline').addEventListener('click', async () => {
+  const id = localStorage.getItem('sharedmusic.lastLibrary');
+  if (state.user) return;
+  if (!id) return showToast('Előbb jelentkezz be és tölts le zenéket erre a telefonra.');
+  await startApp({ id }, true);
+});
+if (!cloudAvailable) {
+  $('#authSubmit').textContent = 'Kapcsolódás újra';
+  $('#authSubmit').type = 'button';
+  $('#authSubmit').onclick = () => location.reload();
+  $('#authModeToggle').classList.add('hidden');
+}
+if (window.SharedMusicNative?.postMessage) {
+  $('#folderSettings').classList.remove('hidden');
+  for (const type of ['chooseFolder','clearFolder']) {
+    $('#' + type).addEventListener('click', () => window.SharedMusicNative.postMessage(JSON.stringify({ type })));
+  }
+}
+
+async function startApp(user, localOnly = false) {
   if (state.user?.id === user.id && !$('#appShell').classList.contains('hidden')) return;
+  state.localOnly = localOnly;
+  state.offlineMode = localOnly || !navigator.onLine;
   state.user = user;
-  const { data: nativeSessionData } = await supabase.auth.getSession().catch(() => ({ data: { session: null } }));
-  sendNativePresenceSession(nativeSessionData?.session);
+  state.downloadedKeys = new Set();
+  $('#logoutButton').textContent = localOnly ? 'Vissza a bejelentkezéshez' : 'Kijelentkezés';
+  for (const button of ['#changeAvatarButton','#autoAcceptToggle','#privateToggle','.nav-item[data-view="friendsView"]']) {
+    $(button).disabled = localOnly;
+  }
+  if (!state.offlineMode) {
+    const { data } = await supabase.auth.getSession().catch(() => ({ data: null }));
+    sendNativePresenceSession(data?.session);
+  }
   setAuthVisible(false);
-  setOnline(navigator.onLine, navigator.onLine ? 'Online' : 'Offline');
+  setOnline(!state.offlineMode, state.offlineMode ? 'Offline' : 'Online');
   const savedVolume = Number(localStorage.getItem('sharedmusic.volume') ?? 75);
   state.volume = Number.isFinite(savedVolume) ? Math.round(Math.max(0, Math.min(100, savedVolume))) : 75;
   state.repeatCurrent = localStorage.getItem('sharedmusic.repeat') === 'true';
@@ -601,58 +722,65 @@ async function startApp(user) {
   // removes offline caching; the rest of the account remains usable.
   try { await openOfflineDb(); await navigator.storage?.persist?.().catch(() => false); }
   catch (error) { showToast(`A telefonos offline tárhely nem érhető el: ${error.message}`, 'error'); }
-  try {
+  if (state.offlineMode) {
+    await showOfflineLibrary(user);
+  } else try {
     await loadProfile();
     await loadOwnTracks();
-    await refreshSocialData();
+    await refreshSocialData().catch(error => showToast('A közösségi adatok nem elérhetők: ' + error.message, 'error'));
     state.offlineMode = false;
     setOnline(true, 'Online');
   } catch (error) {
     state.offlineMode = true;
-    const cachedProfile = await idbGet(META_STORE, `profile:${user.id}`).catch(() => null);
-    if (cachedProfile?.profile) state.profile = cachedProfile.profile;
-    else state.profile = { id: user.id, username: user.user_metadata?.username || user.email };
-    renderProfile();
-    setOnline(false, 'Nem elérhető');
-    state.libraryOwner = null;
-    state.tracks = await loadCachedOwnTracks();
-    state.cachedOwnTracks = state.tracks.length > 0;
-    renderTracks();
-    await refreshDownloadedKeys();
+    await showOfflineLibrary(user);
     showToast(state.cachedOwnTracks ? 'Offline mód: a korábban gyorsítótárazott könyvtárad töltődött be.' : `Nem sikerült elérni a felhőt: ${error.message}`, 'error');
   }
   $('#offlineHint').classList.toggle('hidden', !state.offlineMode);
   await refreshDownloadedKeys();
   setView('libraryView');
   clearInterval(state.presenceTimer); clearInterval(state.requestTimer); clearInterval(state.sessionTimer);
-  if (navigator.onLine) {
+  if (!state.offlineMode) {
     state.presenceTimer = setInterval(updatePresence, 4000);
     state.requestTimer = setInterval(refreshSocialDataQuietly, 2500);
     state.sessionTimer = setInterval(pollListening, 2500);
   }
   renderTracks();
 }
+async function showOfflineLibrary(user) {
+  $('#friendLibraryActions').classList.add('hidden');
+  $('#libraryTitle').textContent = 'Zenéim';
+  $('#libraryEyebrow').textContent = 'OFFLINE ZENEKÖNYVTÁR';
+  $('#libraryOwnerLabel').textContent = 'Saját könyvtár';
+  const cached = state.localOnly ? null : await idbGet(META_STORE, 'profile:' + user.id).catch(() => null);
+  state.profile = cached?.profile || { id: user.id, username: user.user_metadata?.username || user.email || 'Offline könyvtár' };
+  renderProfile();
+  setOnline(false, 'Offline');
+  state.libraryOwner = null;
+  state.tracks = await loadCachedOwnTracks();
+  state.cachedOwnTracks = state.tracks.length > 0;
+  $('#trackSearch').value = '';
+  $('#librarySubtitle').textContent = 'A telefonra mentett zenéid.';
+}
 async function stopApp() {
   stopNativePresence();
   clearInterval(state.presenceTimer); clearInterval(state.requestTimer); clearInterval(state.sessionTimer); clearInterval(state.playerTimer);
   await stopPlayback(false);
+  setFollowingLock(false);
   state.user = null; state.profile = null; state.libraryOwner = null; state.tracks = [];
   state.friends = []; state.incomingRequests = []; state.outgoingRequests = [];
+  state.incomingListening = []; state.outgoingListening = []; state.discoverProfiles = [];
+  state.listeningPromptQueue = []; state.favoriteIds.clear();
+  $('#tracksList').replaceChildren(); $('#friendsPanel').replaceChildren();
+  $('#authPassword').value = '';
   state.followRequestId = null; state.followingOwnerId = null; state.hostRequestId = null; state.knownIncomingFriends.clear(); state.knownIncomingListening.clear(); state.followAudioBlocked = false; state.audioPlaybackBlocked = false;
-  state.hostSharing = false; setFollowingLock(false);
+  state.hostSharing = false;
   setAuthVisible(true);
 }
 supabase.auth.onAuthStateChange((event, session) => {
   if (session?.user) setTimeout(() => sendNativePresenceSession(session), 0);
   if (session?.user && !state.user) setTimeout(() => startApp(session.user).catch(err => showToast(err.message, 'error')), 0);
-  if (!session?.user && state.user) setTimeout(stopApp, 0);
+  if (!session?.user && state.user && !state.localOnly) setTimeout(stopApp, 0);
 });
-const { data: initialSession } = await supabase.auth.getSession();
-if (initialSession.session?.user) {
-  try { await startApp(initialSession.session.user); }
-  catch (error) { showToast(`Betöltési hiba: ${error.message}`, 'error'); }
-} else setAuthVisible(true);
-
 // --- Profil és jelenlét ---
 async function loadProfile() {
   const fallback = {
@@ -782,11 +910,17 @@ $('#autoAcceptToggle').addEventListener('change', async event => {
   } catch (error) { event.target.checked = !!state.profile.auto_accept_listening; showToast(error.message, 'error'); }
 });
 $('#enableNotificationsButton')?.addEventListener('click', async () => {
+  if (window.SharedMusicNative?.postMessage) { window.SharedMusicNative.postMessage(JSON.stringify({ type: 'notifications' })); return; }
   if (!('Notification' in window)) { showToast('Ez a böngésző nem támogatja az értesítéseket.', 'error'); return; }
   const permission = await Notification.requestPermission();
   showToast(permission === 'granted' ? 'Az értesítések engedélyezve.' : 'Az értesítések nem kaptak engedélyt.', permission === 'granted' ? 'ok' : 'error');
 });
 $('#logoutButton').addEventListener('click', async () => {
+  if (state.localOnly) {
+    await stopApp();
+    state.localOnly = false;
+    return;
+  }
   try {
     if (state.followRequestId) await supabase.from('listening_requests').update({ status: 'closed', updated_at: new Date().toISOString() }).eq('id', state.followRequestId).eq('requester_id', state.user.id);
     await supabase.from('listening_requests').update({ status: 'closed', updated_at: new Date().toISOString() }).eq('owner_id', state.user.id).in('status', ['pending', 'accepted']);
@@ -893,29 +1027,55 @@ async function loadOwnTracks() {
   await loadTracks(state.user.id);
   state.cachedOwnTracks = false;
 }
+function canonicalLink(value) {
+  const url = String(value || '').trim();
+  const id = youtubeId(url);
+  return id ? 'youtube:' + id : url.replace(/\/+$/, '');
+}
+
+async function readLibrary(ownerId, fields = 'id,user_id,url,title,artist,genre,album,duration_seconds,created_at') {
+  const rows = [];
+  const pageSize = 500;
+  while (true) {
+    const { data, error } = await supabase.from('tracks').select(fields)
+      .eq('user_id', ownerId).order('created_at').order('id').range(rows.length, rows.length + pageSize - 1);
+    if (error) throw error;
+    rows.push(...data);
+    if (data.length < pageSize) return rows;
+  }
+}
+
+function checkLink(rows, url, exceptId) {
+  const key = canonicalLink(url);
+  if (rows.some(row => row.id !== exceptId && canonicalLink(row.url) === key)) {
+    throw new Error('Ez a link már szerepel a könyvtáradban.');
+  }
+}
+
 async function loadTracks(ownerId) {
   $('#tracksList').innerHTML = '<div class="empty-state">Zenék betöltése…</div>';
-  const { data, error } = await supabase.from('tracks')
-    .select('id,user_id,url,title,artist,genre,album,duration_seconds,created_at')
-    .eq('user_id', ownerId).order('created_at', { ascending: true });
-  if (error) throw error;
-  state.tracks = data || [];
+  const rows = await readLibrary(ownerId);
+  if (selectedOwnerId() !== ownerId) return;
+  state.tracks = rows;
   if (String(ownerId) === String(state.user.id)) await cacheOwnTracks(state.tracks).catch(() => {});
   renderTracks();
 }
+const huOrder = new Intl.Collator('hu', { sensitivity: 'base' });
 function sortedTracks() {
   const sortField = state.sortKey === 'added' ? 'created_at' : state.sortKey === 'duration' ? 'duration_seconds' : state.sortKey;
   return state.tracks.slice().sort((a, b) => {
     let av = a[sortField], bv = b[sortField];
     if (state.sortKey === 'duration') { av = Number(av || 0); bv = Number(bv || 0); return (av - bv) * (state.sortDescending ? -1 : 1); }
     if (state.sortKey === 'added') { av = Date.parse(av || 0) || 0; bv = Date.parse(bv || 0) || 0; return (av - bv) * (state.sortDescending ? -1 : 1); }
-    return String(av || '').localeCompare(String(bv || ''), 'hu', { sensitivity: 'base' }) * (state.sortDescending ? -1 : 1);
+    return huOrder.compare(av || '', bv || '') * (state.sortDescending ? -1 : 1);
   });
 }
 function getVisibleTracks() {
   const term = $('#trackSearch').value.trim().toLocaleLowerCase('hu');
   const own = isOwnLibrary();
   return sortedTracks().filter(song => {
+    if (state.offlineMode && own && !state.downloadedKeys.has(String(song.id))) return false;
+    if (!term) return true;
     const searchable = [];
     if (state.visibleFields.has('title')) searchable.push(song.title);
     if (state.visibleFields.has('artist')) searchable.push(song.artist);
@@ -923,9 +1083,7 @@ function getVisibleTracks() {
     if (state.visibleFields.has('album')) searchable.push(song.album);
     if (state.visibleFields.has('duration')) searchable.push(formatTime(song.duration_seconds));
     if (state.visibleFields.has('added')) searchable.push(formatAdded(song.created_at));
-    const matchesText = !term || searchable.some(field => String(field || '').toLocaleLowerCase('hu').includes(term));
-    const downloaded = state.downloadedKeys.has(String(song.id));
-    return matchesText && (!state.offlineMode || !own || downloaded || !state.cachedOwnTracks);
+    return searchable.some(field => String(field || '').toLocaleLowerCase('hu').includes(term));
   });
 }
 function renderTracks() {
@@ -933,7 +1091,7 @@ function renderTracks() {
   const own = isOwnLibrary();
   const filtered = getVisibleTracks();
   $('#trackCount').textContent = `${filtered.length} zeneszám`;
-  $('#addSongButton').classList.toggle('hidden', !own || state.offlineMode);
+  $('#addSongButton').classList.toggle('hidden', !own || state.offlineMode || !!state.followingOwnerId);
   if (!filtered.length) {
     const hasSearch = $('#trackSearch').value.trim().length > 0;
     const message = hasSearch ? 'Nincs találat a keresésre.' : state.offlineMode ? 'Offline módban csak a korábban letöltött zenék játszhatók le.' : 'Még nincs zeneszám ebben a könyvtárban.';
@@ -951,7 +1109,7 @@ function renderTracks() {
     const downloaded = state.downloadedKeys.has(String(song.id));
     const canEditCloudTrack = own && !state.offlineMode && !state.followingOwnerId;
     const canManageLocalCopy = own && !state.followingOwnerId && (canEditCloudTrack || downloaded);
-    const actionButtons = canManageLocalCopy ? `<div class="track-actions">${downloaded || !youtubeId(song.url) ? `<button class="icon-button offline-action ${downloaded ? 'is-downloaded' : ''}" data-download-track="${escapeHtml(song.id)}" aria-label="${downloaded ? 'Offline fájl törlése' : 'Letöltés offline használatra'}" title="${downloaded ? 'Letöltve · törlés' : 'Letöltés'}">${downloaded ? '✓' : '⬇'}</button>` : ''}${downloaded ? `<button class="icon-button" data-export-track="${escapeHtml(song.id)}" aria-label="Letöltött fájl exportálása" title="Mentés a telefon fájljai közé">↧</button>` : ''}${canEditCloudTrack ? `<button class="icon-button" data-edit-track="${escapeHtml(song.id)}" aria-label="Szerkesztés">✎</button><button class="icon-button" data-delete-track="${escapeHtml(song.id)}" aria-label="Törlés">⋯</button>` : ''}</div>` : (!own && state.libraryOwner && !state.offlineMode) ? `<div class="track-actions"><button class="icon-button" data-copy-track="${escapeHtml(song.id)}" title="Másolás a saját könyvtáramba" aria-label="Másolás a saját könyvtáramba">＋</button></div>` : downloaded && own ? '<span class="downloaded-label">Offline ✓</span>' : '';
+    const actionButtons = canManageLocalCopy ? `<div class="track-actions">${downloaded || !youtubeId(song.url) || window.SharedMusicNative?.postMessage ? `<button class="icon-button offline-action ${downloaded ? 'is-downloaded' : ''}" data-download-track="${escapeHtml(song.id)}" aria-label="${downloaded ? 'Offline fájl törlése' : 'Letöltés offline használatra'}" title="${downloaded ? 'Letöltve · törlés' : 'Letöltés'}">${downloaded ? '✓' : '⬇'}</button>` : ''}${downloaded ? `<button class="icon-button" data-export-track="${escapeHtml(song.id)}" aria-label="Letöltött fájl exportálása" title="Mentés a telefon fájljai közé">↧</button>` : ''}${canEditCloudTrack ? `<button class="icon-button" data-edit-track="${escapeHtml(song.id)}" aria-label="Szerkesztés">✎</button><button class="icon-button" data-delete-track="${escapeHtml(song.id)}" aria-label="Törlés">⋯</button>` : ''}</div>` : (!own && state.libraryOwner && !state.offlineMode) ? `<div class="track-actions"><button class="icon-button" data-copy-track="${escapeHtml(song.id)}" title="Másolás a saját könyvtáramba" aria-label="Másolás a saját könyvtáramba">＋</button></div>` : downloaded && own ? '<span class="downloaded-label">Offline ✓</span>' : '';
     return `<article class="track-card" data-track-card="${escapeHtml(song.id)}">
       <button class="track-play" data-play-track="${escapeHtml(song.id)}" aria-label="Lejátszás">▶</button>
       <div class="track-info" data-play-track="${escapeHtml(song.id)}"><strong>${escapeHtml(state.visibleFields.has('title') ? (song.title || 'Névtelen zeneszám') : 'Zeneszám')}</strong><span>${escapeHtml(meta.join(' · ') || (song.artist || 'Ismeretlen előadó'))}</span><div class="track-meta">${escapeHtml(extra.join(' · ') || (downloaded ? 'Offline elérhető' : 'SharedMusic'))}</div></div>
@@ -959,7 +1117,11 @@ function renderTracks() {
     </article>`;
   }).join('');
 }
-$('#trackSearch').addEventListener('input', renderTracks);
+let searchFrame;
+$('#trackSearch').addEventListener('input', () => {
+  cancelAnimationFrame(searchFrame);
+  searchFrame = requestAnimationFrame(renderTracks);
+});
 $('#sortSelect').addEventListener('change', event => { state.sortKey = event.target.value; localStorage.setItem('sharedmusic.sort', state.sortKey); renderTracks(); publishHostSession(); });
 $('#sortDirection').addEventListener('click', () => { state.sortDescending = !state.sortDescending; localStorage.setItem('sharedmusic.sortDesc', String(state.sortDescending)); $('#sortDirection').textContent = state.sortDescending ? 'Z–A ↓' : 'A–Z ↑'; renderTracks(); publishHostSession(); });
 $$('[data-visible-field]').forEach(input => input.addEventListener('change', () => {
@@ -1016,6 +1178,7 @@ $('#songForm').addEventListener('submit', async event => {
   if (!/^https?:\/\//i.test(payload.url)) { showToast('Adj meg érvényes http vagy https linket.', 'error'); button.disabled = false; return; }
   try {
     const editingId = state.editingTrackId;
+    checkLink(state.tracks, payload.url, editingId);
     let savedTrack = null;
     if (editingId) {
       const previous = state.tracks.find(s => String(s.id) === String(editingId));
@@ -1066,10 +1229,12 @@ async function copyFriendTrackToLibrary(song) {
   }
   if (!await confirmAction('Zeneszám másolása', `Hozzáadod a saját könyvtáradhoz: „${song.title || 'Névtelen zeneszám'}”?`)) return;
   try {
+    checkLink(await readLibrary(state.user.id, 'id,url'), song.url);
     const { error } = await supabase.from('tracks').insert({
       user_id: state.user.id, url: song.url, title: song.title || 'Névtelen zeneszám',
       artist: song.artist || null, genre: song.genre || null, album: song.album || null,
-      duration_seconds: song.duration_seconds || null
+      duration_seconds: song.duration_seconds ?? null,
+      ...(song.created_at ? { created_at: song.created_at } : {})
     });
     if (error) throw error;
     await loadOwnTracks();
@@ -1088,37 +1253,41 @@ async function deleteTrack(song) {
 }
 
 // --- Offline letöltések ---
-async function readResponseBlob(response, onProgress = () => {}) {
-  const total = Number(response.headers.get('content-length')) || 0;
-  if (!response.body?.getReader) return response.blob();
-  const reader = response.body.getReader();
-  const chunks = []; let received = 0;
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    chunks.push(value); received += value.byteLength;
-    onProgress(total ? Math.min(99, Math.floor(received / total * 100)) : null);
-  }
-  onProgress(100);
-  return new Blob(chunks, { type: response.headers.get('content-type') || 'audio/mpeg' });
-}
+const pendingDownloads = new Set();
 async function downloadTrack(song) {
   if (!isOwnLibrary() || state.followingOwnerId || state.offlineMode) return;
   if (!navigator.onLine) { showToast('Letöltéshez internetkapcsolat szükséges.', 'error'); return; }
-  const key = trackKey(state.user.id, song.id);
-  if (state.downloadedKeys.has(String(song.id))) return;
+  const ownerId = state.user.id;
+  const key = trackKey(ownerId, song.id);
+  if (pendingDownloads.has(key) || state.downloadedKeys.has(String(song.id))) return;
+  pendingDownloads.add(key);
   const button = $(`[data-download-track="${CSS.escape(String(song.id))}"]`);
   if (button) { button.disabled = true; button.textContent = '…'; }
   showToast('A zeneszám letöltése elindult.');
   try {
     let blob, filename = '';
-    if (youtubeId(song.url)) throw new Error('A beépített yt-dlp jelenleg online lejátszáshoz használható. YouTube-zenék offline letöltése külön natív letöltési funkciót igényel.');
-    {
-      const response = await fetch(song.url, { mode: 'cors', credentials: 'omit' });
-      if (!response.ok) throw new Error(`A forrás ${response.status} hibát adott.`);
-      blob = await readResponseBlob(response, percent => { if (button) button.textContent = percent == null ? '…' : `${percent}%`; });
-      if (!blob.size) throw new Error('A forrás üres fájlt adott vissza.');
+    const isYoutube = !!youtubeId(song.url);
+    const url = isYoutube ? (await resolveYoutubeWithAndroid(song.url, 0, true, true)).proxyUrl : song.url;
+    if (!url) throw new Error('Nem érhető el menthető, különálló hangsáv.');
+    const response = await fetch(url, { mode: 'cors', credentials: 'omit', cache: 'no-store' });
+    if (response.status !== 200 || /^(text\/|application\/json)/i.test(response.headers.get('content-type') || '')) {
+      throw new Error('A forrás nem adott teljes hangfájlt (HTTP ' + response.status + ').');
     }
+    const length = Number(response.headers.get('content-length'));
+    if (length && response.body && typeof TransformStream !== 'undefined') {
+      let received = 0, last = -1;
+      const progress = new TransformStream({
+        transform(chunk, controller) {
+          received += chunk.byteLength;
+          const percent = Math.min(99, Math.floor(100 * received / length));
+          if (button && last !== percent) button.textContent = percent + '%';
+          last = percent;
+          controller.enqueue(chunk);
+        }
+      });
+      blob = await new Response(response.body.pipeThrough(progress), { headers: response.headers }).blob();
+    } else blob = await response.blob();
+    if (!blob.size || (length && !response.headers.get('content-encoding') && length !== blob.size)) throw new Error('Hiányos hangfájl.');
     const estimate = await navigator.storage?.estimate?.().catch(() => null);
     if (estimate?.quota && estimate.quota - (estimate.usage || 0) < blob.size + 20 * 1024 * 1024) {
       throw new Error('Kevés a szabad telefonos tárhely. Törölj néhány régi letöltést, majd próbáld újra.');
@@ -1126,17 +1295,20 @@ async function downloadTrack(song) {
     // PC-s megfelelője: a dalszöveget is lekérjük és ugyanahhoz a helyi letöltéshez mentjük.
     // Ha nincs LRCLIB-találat vagy a dalszöveg-szolgáltatás átmenetileg hibázik,
     // a hangfájl letöltése ettől még sikeres marad.
+    if (state.user?.id !== ownerId) return;
     let lyrics = null;
     try { lyrics = await fetchLyricsForSong(song); }
     catch (lyricsError) { console.warn('[SharedMusic] Dalszöveg nem tölthető le:', lyricsError); }
+    if (state.user?.id !== ownerId) return;
     const record = { key, userId: state.user.id, trackId: String(song.id), title: song.title, artist: song.artist || '', url: song.url, blob, size: blob.size, type: blob.type || 'audio/mpeg', filename, downloadedAt: new Date().toISOString(), lyricsContent: lyrics?.content || '', lyricsFormat: lyrics?.format || '', lyricsSource: lyrics?.source || (lyrics ? 'LRCLIB' : '') };
     await idbPut(AUDIO_STORE, record);
+    if (state.user?.id !== ownerId) return;
     state.downloadedKeys.add(String(song.id)); await updateStorageSummary(); renderTracks();
     showToast('A zeneszám elérhető offline.');
   } catch (error) {
     const message = /failed to fetch|networkerror|cors/i.test(error.message) ? 'A zenei tárhely nem engedélyezi a böngészős letöltést (CORS). A közvetlen linket le tudja játszani a telefon, de offline tároláshoz olyan forrás kell, amely engedélyezi a fájl lekérését.' : error.message;
     showToast(message, 'error');
-  } finally { if (button) { button.disabled = false; button.textContent = state.downloadedKeys.has(String(song.id)) ? '✓' : '⬇'; } }
+  } finally { pendingDownloads.delete(key); if (button) { button.disabled = false; button.textContent = state.downloadedKeys.has(String(song.id)) ? '✓' : '⬇'; } }
 }
 
 async function exportOfflineTrack(song) {
@@ -1148,7 +1320,7 @@ async function exportOfflineTrack(song) {
   const extension = record.blob.type?.includes('ogg') ? '.ogg' : record.blob.type?.includes('mp4') ? '.m4a' : record.blob.type?.includes('webm') ? '.webm' : record.blob.type?.includes('wav') ? '.wav' : '.mp3';
   const filename = decodedHeader || `${safe || 'SharedMusic'}${extension}`;
   const file = new File([record.blob], filename, { type: record.blob.type || 'audio/mpeg' });
-  if (await saveBlobToAndroid(file, filename, file.type)) { showToast('Valaszd ki, hova mented a zenefajlt.'); return; }
+  if (await saveBlobToAndroid(file, filename, file.type)) { showToast('Mentés folyamatban…'); return; }
   try {
     if (navigator.canShare?.({ files: [file] }) && navigator.share) {
       await navigator.share({ files: [file], title: song.title || 'SharedMusic' });
@@ -1182,6 +1354,7 @@ async function removeOfflineTrack(song) {
 async function refreshSocialData() {
   if (!state.user || !navigator.onLine || state.offlineMode || state.socialBusy) return;
   state.socialBusy = true;
+  const account = state.user;
   try {
     const [friendRows, incoming, outgoing, listeningIn, listeningOut, favoriteRows] = await Promise.all([
       supabase.from('friendships').select('friend_id').eq('user_id', state.user.id),
@@ -1194,6 +1367,7 @@ async function refreshSocialData() {
     for (const result of [friendRows, incoming, outgoing, listeningIn, listeningOut, favoriteRows]) if (result.error) throw result.error;
     const ids = (friendRows.data || []).map(row => row.friend_id);
     const friends = ids.length ? await supabase.from('profiles').select('id,username,avatar_url,last_seen_at,is_public,auto_accept_listening').in('id', ids) : { data: [], error: null };
+    if (account !== state.user || state.offlineMode) return;
     if (friends.error) throw friends.error;
     state.friends = friends.data || [];
     state.incomingRequests = incoming.data || []; state.outgoingRequests = outgoing.data || [];
@@ -1269,7 +1443,9 @@ async function promptNextListeningRequest() {
 async function refreshSocialDataQuietly() {
   // Check for new requests in every view, but never rebuild the Discover/Users search results.
   if (!state.user || !navigator.onLine || state.offlineMode) return;
-  try { await refreshSocialData(); await updatePresence(); }
+  if (document.hidden && !state.hostRequestId && !state.followRequestId && Date.now() - (state.lastSocialCheck || 0) < 10000) return;
+  state.lastSocialCheck = Date.now();
+  try { await refreshSocialData(); }
   catch (_) { if (!navigator.onLine && document.visibilityState === 'visible') setOnline(false, 'Offline'); }
 }
 function updateRequestBadges() {
@@ -1548,6 +1724,19 @@ function updateFollowUi() {
   button.disabled = !state.followRequestId && !state.libraryOwner;
 }
 function setFollowingLock(enabled) {
+  if (enabled && !state.followLock) {
+    state.followLock = true;
+    renderTracks();
+  }
+  if (!enabled && state.followLock) {
+    state.waitingForHost = false;
+    state.lastSessionUpdated = state.lastSessionTrack = '';
+    state.repeatCurrent = localStorage.getItem('sharedmusic.repeat') === 'true';
+    state.sortKey = localStorage.getItem('sharedmusic.sort') || 'title';
+    $('#sortSelect').value = state.sortKey;
+    updatePlayerControls();
+    renderTracks();
+  }
   state.followLock = !!enabled;
   ['previousButton', 'playPauseButton', 'nextButton', 'stopButton', 'playerClose', 'repeatButton', 'seekSlider'].forEach(id => { const el = $('#' + id); if (el) el.disabled = !!enabled; });
 }
@@ -1571,6 +1760,7 @@ async function leaveFollowing() {
 }
 async function pollListening() {
   if (!state.user || !navigator.onLine || state.offlineMode || state.sessionBusy) return;
+  if (!state.hostRequestId && !state.followRequestId && !state.outgoingListening.some(r => r.status === 'accepted')) return;
   state.sessionBusy = true;
   try {
     // Követő: a függő és az elfogadott kérelem állapotát egyaránt figyeljük.
@@ -1624,7 +1814,7 @@ async function heartbeatHostSession() {
 let hostWrite = Promise.resolve();
 let lastHostUpdateMs = 0;
 async function publishHostSession(stopped = false, explicitTrack = null) {
-  if (!state.user || state.followingOwnerId || !state.hostRequestId) return;
+  if (!state.user || state.offlineMode || state.followingOwnerId || !state.hostRequestId) return;
   const song = explicitTrack || state.currentTrack;
   if (!song || !String(song.id || '').length) return;
   // Followers identify updates by timestamp. Preserve distinct transitions
@@ -1658,7 +1848,7 @@ async function applyFollowSession(session) {
   const changed = session.updated_at && session.updated_at !== state.lastSessionUpdated;
   if (!changed) return;
   state.lastSessionUpdated = session.updated_at || '';
-  state.repeatCurrent = !!session.repeat_current; localStorage.setItem('sharedmusic.repeat', String(state.repeatCurrent));
+  state.repeatCurrent = !!session.repeat_current;
   $('#repeatButton').classList.toggle('active', state.repeatCurrent); $('#repeatButton').setAttribute('aria-pressed', String(state.repeatCurrent));
   const sortOptions = ['title', 'artist', 'genre', 'album', 'duration', 'added'];
   if (sortOptions.includes(session.sort_column) && session.sort_column !== state.sortKey) {
@@ -1666,7 +1856,9 @@ async function applyFollowSession(session) {
   }
   const trackId = String(session.track_id || '');
   if (!trackId || !session.track_url) { if (state.currentTrack) await pausePlayback(false); return; }
-  if (trackId !== state.lastSessionTrack || String(state.currentTrack?.id) !== trackId) {
+  const restart = state.waitingForHost && session.is_playing;
+  if (restart || trackId !== state.lastSessionTrack || String(state.currentTrack?.id) !== trackId) {
+    state.waitingForHost = false;
     state.lastSessionTrack = trackId;
     const song = { id: trackId, user_id: state.followingOwnerId, url: session.track_url, title: session.title || 'Közös zenehallgatás', artist: session.artist || '', genre: '', album: '', duration_seconds: null };
     const age = Math.max(0, Math.min(30000, Date.now() - Date.parse(session.updated_at || new Date().toISOString())));
@@ -1680,7 +1872,7 @@ async function applyFollowSession(session) {
     if (session.is_stopped) {
       return resetPlayback(false);
     }
-    if (session.is_playing && !state.isPlaying) await resumePlayback(false);
+    if (session.is_playing && !state.isPlaying && !state.wantsPlayback) await resumePlayback(false);
     if (!session.is_playing && (state.isPlaying || state.wantsPlayback)) await pausePlayback(false);
     if (Number.isFinite(Number(session.position_ms))) {
       const age = Math.max(0, Math.min(30000, Date.now() - Date.parse(session.updated_at || new Date().toISOString())));
@@ -1740,7 +1932,7 @@ async function playOfficialYoutube(videoId, request, syncState) {
       updatePlayerTimer();
       updatePlayerControls();
     },
-    onStateChange: event => { if (request !== state.playSequence || !state.youtubeIframeActive) return; const Y = window.YT.PlayerState; if (event.data === Y.PLAYING) { confirmYoutubePlayback(true); setPlayerStatus('YouTube · online lejátszás'); updatePlayerControls(); } else if (event.data === Y.PAUSED) { confirmYoutubePlayback(false); } else if (event.data === Y.ENDED) { state.youtubeIframeActive = false; state.isPlaying = false; $('#youtubePlayerBox').classList.add('hidden'); if (state.repeatCurrent && state.currentTrack) playTrack(state.currentTrack, state.currentIndex); else playNext(); } else if (event.data === Y.BUFFERING) setPlayerStatus('YouTube · pufferelés…'); },
+    onStateChange: event => { if (request !== state.playSequence || !state.youtubeIframeActive) return; const Y = window.YT.PlayerState; if (event.data === Y.PLAYING) { confirmYoutubePlayback(true); setPlayerStatus('YouTube · online lejátszás'); updatePlayerControls(); } else if (event.data === Y.PAUSED) { confirmYoutubePlayback(false); } else if (event.data === Y.ENDED) { state.youtubeIframeActive = false; state.isPlaying = false; $('#youtubePlayerBox').classList.add('hidden'); onTrackEnded(); } else if (event.data === Y.BUFFERING) setPlayerStatus('YouTube · pufferelés…'); },
     onError: event => {
       if (request !== state.playSequence || !state.youtubeIframeActive) return;
       failYoutubePlayback('YouTube lejátszási hiba', 'A YouTube-lejátszó hibája: ' + event.data);
@@ -1768,6 +1960,7 @@ function failYoutubePlayback(status, message) {
 }
 
 function releaseYoutube() {
+  state.youtubeRecovery = null;
   if (state.nativeYoutubeActive) postNativeMediaMessage('nativeYoutubeControl', { action: 'stop' });
   state.nativeYoutubeActive = state.youtubeIframeActive = false;
   state.nativeYoutubePosition = state.nativeYoutubeDuration = 0;
@@ -1799,14 +1992,30 @@ async function resetPlayback(publish = true) {
   if (publish) await publishHostSession(true);
 }
 
-async function startNativeStream(song, request, clientStart = 0) {
-  const resolved = await resolveYoutubeWithAndroid(song.url, clientStart);
-  if (request !== state.playSequence) return;
+async function startNativeStream(song, request, clientStart = 0, refresh = false) {
+  const recovery = state.youtubeRecovery ??= { attempted: new Set(), forbidden: false, refreshed: false };
+  const resolved = await resolveYoutubeWithAndroid(song.url, clientStart, refresh);
+  if (request !== state.playSequence || state.youtubeRecovery !== recovery) return;
+  const sources = resolved.candidates.length ? resolved.candidates : [{ url: resolved.url }];
+  // The same URL with different request headers can still be valid.
+  const signature = item => JSON.stringify([item.url, { ...resolved.headers, ...item.headers }]);
+  const candidates = sources.filter(item => !recovery.attempted.has(signature(item)));
+  const nextClient = Number.isInteger(resolved.nextClient) && resolved.nextClient > clientStart && resolved.nextClient < 4
+    ? resolved.nextClient : 0;
+  if (!candidates.length) {
+    // Every request in a failed batch has already been tried by Media3.
+    if (nextClient) {
+      return startNativeStream(song, request, nextClient, refresh);
+    }
+    throw new Error('A YouTube nem adott új hangforrást.');
+  }
+  for (const item of candidates) recovery.attempted.add(signature(item));
   state.nativeYoutubeActive = true;
-  state.nextClient = resolved.nextClient;
+  // A successful probe does not guarantee Media3 can open the stream.
+  state.nextClient = nextClient;
   if (!postNativeMediaMessage('nativeYoutubePlay', {
-    sequence: request, url: resolved.proxyUrl || resolved.url,
-    headers: resolved.headers, candidates: resolved.candidates,
+    sequence: request, url: candidates[0].url,
+    headers: resolved.headers, candidates,
     seconds: state.nativeYoutubePosition, playing: state.wantsPlayback,
     volume: state.muted ? 0 : state.volume
   })) throw new Error('Az Android natív hanglejátszója nem érhető el.');
@@ -1816,6 +2025,7 @@ async function playTrack(song, index, fromSync = false, syncState = null, retry 
   if (state.followingOwnerId && !fromSync) { showToast('Közös zenehallgatás közben a lejátszást a megosztó vezérli.'); return; }
   // Must run in the initiating tap/click before the first await (important on iOS).
   const request = ++state.playSequence;
+  scrubbing = false;
   releaseYoutube();
   clearInterval(state.playerTimer);
   state.wantsPlayback = syncState?.playing ?? true;
@@ -1826,11 +2036,13 @@ async function playTrack(song, index, fromSync = false, syncState = null, retry 
   audio.pause(); audio.removeAttribute('src'); audio.load();
   if (previousObjectUrl) { URL.revokeObjectURL(previousObjectUrl); state.currentObjectUrl = null; }
   state.currentTrack = song;
+  if ($('#lyricsDialog').open) openLyricsDialog();
   if (index !== undefined) state.currentIndex = index;
   state.queue = fromSync ? [song] : getVisibleTracks();
   if (!fromSync) state.currentIndex = state.queue.findIndex(s => String(s.id) === String(song.id));
   $('#playerDock').classList.remove('hidden'); $('#appShell').classList.add('has-player');
   $('#playerTitle').textContent = song.title || 'Névtelen zeneszám';
+  $('#playerTitle').scrollLeft = 0;
   $('#playerArtist').textContent = song.artist || (String(song.user_id) === String(state.user.id) ? 'Saját könyvtár' : 'Ismerős könyvtára');
   updateMediaSessionMetadata(song);
   $('#playPauseButton').textContent = 'Ⅱ';
@@ -1849,6 +2061,7 @@ async function playTrack(song, index, fromSync = false, syncState = null, retry 
     if (syncState && !syncState.playing) await pausePlayback(false); else await publishHostSession();
     return;
   }
+  if (state.offlineMode) { state.wantsPlayback = false; setPlayerStatus('Nincs helyi példány'); updatePlayerControls(); return; }
   const id = youtubeId(song.url);
   if (id) {
     // Silence the previous track on followers while the new URL resolves.
@@ -1874,7 +2087,7 @@ async function playTrack(song, index, fromSync = false, syncState = null, retry 
     }
   }else {
     setPlayerStatus('Online · közvetlen hangforrás');
-    audio.crossOrigin = 'anonymous'; audio.src = song.url; audio.load();
+    audio.removeAttribute('crossorigin'); audio.src = song.url; audio.load();
     try { if (state.wantsPlayback) await audio.play(); if (request !== state.playSequence) return; state.isPlaying = !audio.paused; state.followAudioBlocked = false; $('#enableAudioButton')?.classList.add('hidden'); }
     catch (error) { if (request !== state.playSequence) return; state.isPlaying = false; state.followAudioBlocked = !!state.followingOwnerId; state.audioPlaybackBlocked = error?.name === 'NotAllowedError'; if (state.audioPlaybackBlocked) showToast('A telefon a hang indításához külön érintést kér. Nyomd meg a Hang engedélyezése gombot.', 'error'); else showToast('A böngésző nem tudta elindítani ezt a hangforrást. Ellenőrizd a linket, majd próbáld újra.', 'error'); }
     updatePlayerTimer();
@@ -1888,7 +2101,7 @@ async function playTrack(song, index, fromSync = false, syncState = null, retry 
 async function saveDetectedDuration(song, value) {
   const duration = Math.max(1, Math.floor(Number(value) || 0));
   const key = String(song?.id || '');
-  if (!duration || !key || song.duration_seconds || String(song.user_id) !== String(state.user?.id) || !navigator.onLine || state.durationSaveInFlight.has(key)) return;
+  if (state.offlineMode || !duration || !key || song.duration_seconds || String(song.user_id) !== String(state.user?.id) || !navigator.onLine || state.durationSaveInFlight.has(key)) return;
   state.durationSaveInFlight.add(key);
   try {
     const { error } = await supabase.from('tracks').update({ duration_seconds: duration }).eq('id', song.id).eq('user_id', state.user.id);
@@ -1898,7 +2111,8 @@ async function saveDetectedDuration(song, value) {
 function updatePlayerControls() {
   updateMediaSessionState();
   $('#playPauseButton').textContent = state.isPlaying ? 'Ⅱ' : '▶';
-  $('#playerTitle').textContent = state.currentTrack?.title || 'Nincs lejátszás';
+  const title = state.currentTrack?.title || 'Nincs lejátszás';
+  if ($('#playerTitle').textContent !== title) $('#playerTitle').textContent = title;
   if (!state.currentTrack) { $('#playerArtist').textContent = 'Válassz egy zenét'; setPlayerStatus('Készen áll'); }
   const showAudioHelp = !!(state.audioPlaybackBlocked || state.followAudioBlocked);
   $('#followNotice').classList.toggle('hidden', !state.followingOwnerId && !showAudioHelp);
@@ -1959,6 +2173,7 @@ async function stopPlayback(publish = true) {
   state.isPlaying = false; state.audioPlaybackBlocked = false; state.followAudioBlocked = false;
   const publication = publish && previous && !state.followingOwnerId ? publishHostSession(true, previous) : null;
   if (state.currentObjectUrl) { URL.revokeObjectURL(state.currentObjectUrl); state.currentObjectUrl = null; }
+  if ($('#lyricsDialog').open) $('#lyricsDialog').close();
   state.currentTrack = null; state.currentIndex = -1; state.queue = [];
   $('#playerDock').classList.add('hidden'); $('#appShell').classList.remove('has-player');
   if ('mediaSession' in navigator) { try { navigator.mediaSession.metadata = null; } catch (_) {} }
@@ -1988,10 +2203,11 @@ function updatePlayerTimer() {
     if (!state.currentTrack) return;
     const current = getCurrentTime(), total = getDuration();
     if (state.nativeYoutubeActive || state.youtubeIframeActive) updateLyricsPosition(current);
-    $('#currentTime').textContent = formatTime(current); $('#totalTime').textContent = formatTime(total);
-    $('#seekSlider').max = Math.max(1, Math.floor(total * 10)); $('#seekSlider').value = Math.floor(current * 10);
+    if (!scrubbing && $('#currentTime').textContent !== formatTime(current)) $('#currentTime').textContent = formatTime(current);
+    if ($('#totalTime').textContent !== formatTime(total)) $('#totalTime').textContent = formatTime(total);
+    $('#seekSlider').max = Math.max(1, Math.floor(total * 10)); if (!scrubbing) $('#seekSlider').value = Math.floor(current * 10);
     if (total > 0 && state.currentTrack && !state.currentTrack.duration_seconds) saveDetectedDuration(state.currentTrack, total);
-    if (state.nativeYoutubeActive && window.SharedMusicNative?.postMessage) {
+    if (state.nativeYoutubeActive && state.isPlaying && window.SharedMusicNative?.postMessage) {
       postNativeMediaMessage('nativeYoutubeControl', { action: 'position' });
     }
     if (window.SharedMusicNative?.postMessage && state.isPlaying && Number.isFinite(current)) {
@@ -2001,7 +2217,7 @@ function updatePlayerTimer() {
         postNativeMediaMessage('position', { positionSeconds: current, durationSeconds: total });
       }
     }
-    if ('mediaSession' in navigator && total > 0 && Number.isFinite(current)) {
+    if ('mediaSession' in navigator && total > 0 && Number.isFinite(current) && state.isPlaying) {
       try { navigator.mediaSession.setPositionState({ duration: total, playbackRate: 1, position: Math.min(total, Math.max(0, current)) }); } catch (_) {}
     }
   }, 350);
@@ -2039,6 +2255,17 @@ if ('mediaSession' in navigator) {
     try { navigator.mediaSession.setActionHandler(name, handler); } catch (_) {}
   }
 }
+$('#collapsePlayer').addEventListener('click', event => {
+  const compact = $('#playerDock').classList.toggle('compact');
+  event.currentTarget.textContent = compact ? '⌃' : '⌄';
+  event.currentTarget.setAttribute('aria-expanded', String(!compact));
+  event.currentTarget.setAttribute('aria-label', compact ? 'Lejátszó kibontása' : 'Lejátszó összecsukása');
+});
+if ('ResizeObserver' in window) {
+  new ResizeObserver(([entry]) => {
+    $('#appShell').style.setProperty('--dock-height', entry.target.offsetHeight + 'px');
+  }).observe($('#playerDock'));
+}
 $('#playPauseButton').addEventListener('click', togglePlayback);
 $('#previousButton').addEventListener('click', () => playRelative(-1));
 $('#nextButton').addEventListener('click', () => playNext());
@@ -2058,11 +2285,20 @@ $('#volumeButton').addEventListener('click', () => {
   $('#volumeButton').textContent = state.muted ? '🔇' : '♫';
   showToast(state.muted ? 'Hang némítva.' : 'Hang visszakapcsolva.');
 });
-$('#seekSlider').addEventListener('change', event => setCurrentTime(Number(event.target.value) / 10));
+let scrubbing = false;
+$('#seekSlider').addEventListener('input', event => {
+  scrubbing = true;
+  $('#currentTime').textContent = formatTime(event.target.value / 10);
+});
+$('#seekSlider').addEventListener('pointercancel', () => { scrubbing = false; });
+$('#seekSlider').addEventListener('change', event => {
+  scrubbing = false;
+  setCurrentTime(Number(event.target.value) / 10);
+});
 window.addEventListener('sharedmusic-native-player', async event => {
   const detail = event.detail || {};
   if (!state.nativeYoutubeActive || detail.sequence !== state.playSequence) return;
-  if (detail.event === 'fallback' || (detail.event === 'error' && detail.retryable && state.nextClient > 0)) {
+  if (detail.event === 'fallback' || (detail.event === 'error' && detail.retryable)) {
     if (Number.isFinite(detail.position)) state.nativeYoutubePosition = detail.position;
     confirmYoutubePlayback(false);
   }
@@ -2077,18 +2313,32 @@ window.addEventListener('sharedmusic-native-player', async event => {
       updatePlayerTimer();
     }
   }
-  if (detail.event === 'ended') { releaseYoutube(); state.isPlaying = false; if (state.repeatCurrent && state.currentTrack) playTrack(state.currentTrack, state.currentIndex); else playNext(); }
+  if (detail.event === 'ended') { releaseYoutube(); state.isPlaying = false; onTrackEnded(); }
   if (detail.event === 'error') {
     const request = state.playSequence;
-    if (detail.retryable && state.nextClient > 0) {
-      setPlayerStatus('YouTube · hangforrás újrapróbálása…');
-      try { await startNativeStream(state.currentTrack, request, state.nextClient); return; }
-      catch (error) {
-        if (request !== state.playSequence) return;
-        // A later client's format error should not hide the original playback failure.
-        console.warn('[SharedMusic] Tartalék hangforrás:', error.message);
-        if (!detail.message) detail.message = error.message;
+    const recovery = state.youtubeRecovery;
+    if (detail.retryable && recovery) {
+      // Older WebViews can receive the HTTP status only in the exception text.
+      recovery.forbidden ||= detail.forbidden === true ||
+        /InvalidResponseCodeException:\s*Response code:\s*403\b/i.test(detail.message || '');
+      if (state.nextClient > 0) {
+        setPlayerStatus('YouTube · hangforrás újrapróbálása…');
+        try { await startNativeStream(state.currentTrack, request, state.nextClient, recovery.refreshed); return; }
+        catch (error) {
+          if (request !== state.playSequence || recovery !== state.youtubeRecovery) return;
+          if (!detail.message) detail.message = error.message;
+        }
       }
+      // A signed URL can expire. Re-resolve once, without restarting the client loop.
+      if (recovery.forbidden && !recovery.refreshed) {
+        recovery.refreshed = true;
+        setPlayerStatus('YouTube · hangforrás frissítése…');
+        try { await startNativeStream(state.currentTrack, request, 0, true); return; }
+        catch (error) {
+          if (request !== state.playSequence || recovery !== state.youtubeRecovery) return;
+        }
+      }
+      if (recovery.forbidden) detail.message = 'A YouTube megtagadta a hangfolyam elérését (HTTP 403).';
     }
     await failYoutubePlayback('Natív lejátszási hiba', detail.message || 'Lejátszási hiba');
   }
@@ -2101,7 +2351,7 @@ audio.addEventListener('loadedmetadata', async () => {
   }
 });
 audio.addEventListener('timeupdate', () => {
-  if (!youtubeId(state.currentTrack?.url || '') || audio.src) {
+  if (!scrubbing && audio.src && !state.nativeYoutubeActive && !state.youtubeIframeActive) {
     $('#currentTime').textContent = formatTime(audio.currentTime); $('#totalTime').textContent = formatTime(audio.duration);
     if (Number.isFinite(audio.duration)) { $('#seekSlider').max = Math.max(1, Math.floor(audio.duration * 10)); $('#seekSlider').value = Math.floor(audio.currentTime * 10); }
   }
@@ -2109,7 +2359,23 @@ audio.addEventListener('timeupdate', () => {
 });
 audio.addEventListener('play', () => { if (state.nativeYoutubeActive || state.youtubeIframeActive || !audio.src) return; state.isPlaying = true; updatePlayerControls(); });
 audio.addEventListener('pause', () => { if (state.nativeYoutubeActive || state.youtubeIframeActive || !audio.src) return; state.isPlaying = false; updatePlayerControls(); });
-audio.addEventListener('ended', () => { if (state.repeatCurrent && state.currentTrack) { audio.currentTime = 0; audio.play().catch(() => {}); } else playNext(); });
+function onTrackEnded() {
+  if (!state.currentTrack) return;
+  if (state.followingOwnerId) {
+    clearInterval(state.playerTimer);
+    state.waitingForHost = true;
+    state.isPlaying = state.wantsPlayback = false;
+    updatePlayerControls();
+    setPlayerStatus('Várakozás a megosztóra…');
+    pollListening();
+    return;
+  }
+  if (state.repeatCurrent) return playTrack(state.currentTrack, state.currentIndex);
+  const tracks = getVisibleTracks();
+  if (!tracks.length) return resetPlayback();
+  playNext(tracks);
+}
+audio.addEventListener('ended', onTrackEnded);
 audio.addEventListener('error', () => {
   if (Number(state.nativeYoutubeSourceRetryUntil || 0) > Date.now()) return;
   if (!state.currentTrack || !navigator.onLine || !audio.src) return;
@@ -2125,9 +2391,9 @@ audio.addEventListener('error', () => {
     }, 400);
   } else showToast('A hangforrás nem érhető el vagy a böngésző nem támogatja a formátumát.', 'error');
 });
-function playRelative(delta) {
+function playRelative(delta, tracks = null) {
   if (state.followingOwnerId) return;
-  state.queue = getVisibleTracks();
+  state.queue = tracks || getVisibleTracks();
   if (!state.queue.length) return;
   const currentId = String(state.currentTrack?.id || '');
   const list = state.queue;
@@ -2138,7 +2404,7 @@ function playRelative(delta) {
   if (next >= list.length) next = 0;
   state.currentIndex = next; playTrack(list[next], next);
 }
-function playNext() { playRelative(1); }
+function playNext(tracks) { playRelative(1, Array.isArray(tracks) ? tracks : null); }
 
 // --- Navigáció és megerősítések ---
 $$('.nav-item').forEach(button => button.addEventListener('click', () => setView(button.dataset.view)));
@@ -2190,6 +2456,8 @@ function confirmAction(title, message, confirmLabel = 'Megerősítés', confirmS
 $('#confirmDialog').addEventListener('close', () => { if (state.listeningPromptQueue.length) setTimeout(promptNextListeningRequest, 100); });
 $$('[data-close-dialog]').forEach(button => button.addEventListener('click', () => $('#' + button.dataset.closeDialog).close()));
 window.addEventListener('online', async () => {
+  if (state.localOnly) return;
+  if (!cloudAvailable) return location.reload();
   setOnline(true, 'Online');
   if (state.user) {
     state.offlineMode = false; $('#offlineHint').classList.add('hidden');
@@ -2205,3 +2473,9 @@ window.addEventListener('offline', async () => {
   }
   clearInterval(state.presenceTimer); clearInterval(state.requestTimer); clearInterval(state.sessionTimer);
 });
+
+const { data: initialSession } = await supabase.auth.getSession();
+if (initialSession.session?.user) {
+  try { await startApp(initialSession.session.user); }
+  catch (error) { showToast(`Betöltési hiba: ${error.message}`, 'error'); }
+} else setAuthVisible(true);

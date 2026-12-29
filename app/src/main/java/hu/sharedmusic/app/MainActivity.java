@@ -6,6 +6,7 @@ import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.graphics.Color;
 import android.net.Uri;
+import android.provider.DocumentsContract;
 import android.os.Build;
 import android.os.Bundle;
 import android.text.TextUtils;
@@ -32,6 +33,7 @@ import androidx.media3.common.Player;
 import androidx.media3.common.PlaybackException;
 import androidx.media3.exoplayer.ExoPlayer;
 import androidx.media3.datasource.DefaultHttpDataSource;
+import androidx.media3.datasource.HttpDataSource;
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
 import androidx.webkit.WebMessageCompat;
 import androidx.webkit.ServiceWorkerClientCompat;
@@ -81,10 +83,11 @@ public final class MainActivity extends Activity {
     // The local WebViewAssetLoader serves the bundled files under this SAME origin,
     // preserving the PWA's Supabase redirect and media-backend CORS configuration.
     private static final String WEB_DOMAIN = "sharedmusic-mobile.pages.dev";
-    private static final String START_URL = "https://" + WEB_DOMAIN + "/";
+    private static final String START_URL = "https://" + WEB_DOMAIN + "/?apk=" + BuildConfig.VERSION_CODE;
     private static final String TRUSTED_ORIGIN = "https://" + WEB_DOMAIN;
 
     private static final int REQUEST_PICK_IMAGE = 4101;
+    private static final int REQUEST_FOLDER = 4104;
     private static final int REQUEST_SAVE_DOCUMENT = 4102;
     private static final long MAX_EXPORT_BYTES = 250L * 1024L * 1024L;
     private static volatile WeakReference<MainActivity> currentActivity = new WeakReference<>(null);
@@ -94,6 +97,7 @@ public final class MainActivity extends Activity {
     private boolean nativeYoutubeActive = false;
     private int playbackSequence;
     private long resumeMs;
+    private boolean streamForbidden;
     private boolean playWhenReady;
     private float playbackVolume;
     private JSONArray activeNativeYoutubeCandidates = new JSONArray();
@@ -182,7 +186,8 @@ public final class MainActivity extends Activity {
         installSecureExportBridge();
         readPendingMediaAction(getIntent());
 
-        if (savedInstanceState != null && webView.restoreState(savedInstanceState) != null) {
+        if (savedInstanceState != null && webView.restoreState(savedInstanceState) != null
+                && START_URL.equals(webView.getUrl())) {
             // A restored WebView keeps its page state and IndexedDB/localStorage origin.
         } else {
             webView.loadUrl(START_URL);
@@ -377,6 +382,7 @@ public final class MainActivity extends Activity {
     private void handleNativeYoutubePlay(String payload) {
         try {
             JSONObject data = new JSONObject(payload);
+            streamForbidden = false;
             playbackSequence = data.optInt("sequence", 0);
             resumeMs = Math.max(0L, (long)(data.optDouble("seconds", 0) * 1000));
             playWhenReady = data.optBoolean("playing", true);
@@ -486,6 +492,13 @@ public final class MainActivity extends Activity {
                 }
                 @Override public void onPlayerError(PlaybackException error) {
                     if (nativeAudioPlayer != player || !nativeYoutubeActive) return;
+                    for (Throwable cause = error; cause != null; cause = cause.getCause()) {
+                        if (cause instanceof HttpDataSource.InvalidResponseCodeException
+                                && ((HttpDataSource.InvalidResponseCodeException) cause).responseCode == 403) {
+                            streamForbidden = true;
+                            break;
+                        }
+                    }
                     long position = player.getCurrentPosition();
                     if (position > 0) resumeMs = position;
                     int next = activeNativeYoutubeCandidateIndex + 1;
@@ -568,7 +581,7 @@ public final class MainActivity extends Activity {
 
     private void sendNativePlayerError(String message, boolean retryable) {
         String js = "window.dispatchEvent(new CustomEvent('sharedmusic-native-player',{detail:{event:'error',sequence:"
-                + playbackSequence + ",retryable:" + retryable + ",position:" + resumeMs / 1000d
+                + playbackSequence + ",retryable:" + retryable + ",forbidden:" + streamForbidden + ",position:" + resumeMs / 1000d
                 + ",message:" + JSONObject.quote(message == null ? "Lejátszási hiba" : message) + "}}));";
         runOnUiThread(() -> { if (webView != null && webPageReady) webView.evaluateJavascript(js, null); });
     }
@@ -600,11 +613,25 @@ public final class MainActivity extends Activity {
             options.asMap().put(PyObject.fromJava("quiet"), PyObject.fromJava(true));
             options.asMap().put(PyObject.fromJava("no_warnings"), PyObject.fromJava(true));
             options.asMap().put(PyObject.fromJava("skip_download"), PyObject.fromJava(true));
+            // Only probe the selected formats on the final 403 refresh. An
+            // extractor can return valid metadata for an inaccessible URL.
+            boolean offlineCopy = request.optBoolean("offlineCopy", false);
+            boolean verifySelected = offlineCopy || request.optBoolean("verifySelected", false);
+            if (verifySelected) {
+                options.asMap().put(PyObject.fromJava("check_formats"), PyObject.fromJava("selected"));
+            }
             options.asMap().put(PyObject.fromJava("extract_flat"), PyObject.fromJava(false));
             // Prefer a separate track. Let yt-dlp return metadata even when
             // this client only exposes combined formats with sound.
-            options.asMap().put(PyObject.fromJava("format"), PyObject.fromJava(
-                    "bestaudio[abr<=128]/bestaudio[abr<=160]/bestaudio/best[height<=360]/best"));
+            String preferred = "bestaudio[abr<=128]/bestaudio[abr<=160]/bestaudio/best[height<=360]/best";
+            // After a rejected progressive URL, prefer a verified playlist when available.
+            String selector = verifySelected
+                    ? "bestaudio[protocol^=m3u8]/best[protocol^=m3u8][height<=360]/" + preferred
+                    : preferred;
+            if (offlineCopy) {
+                selector = "bestaudio[protocol=https][ext=m4a][abr<=160]/bestaudio[protocol=https][ext=webm]/bestaudio[protocol=https][ext=m4a]";
+            }
+            options.asMap().put(PyObject.fromJava("format"), PyObject.fromJava(selector));
             options.asMap().put(PyObject.fromJava("cachedir"), PyObject.fromJava(false));
             options.asMap().put(PyObject.fromJava("geo_bypass"), PyObject.fromJava(true));
             options.asMap().put(PyObject.fromJava("socket_timeout"), PyObject.fromJava(20));
@@ -637,11 +664,11 @@ public final class MainActivity extends Activity {
                     PyObject downloader = ytDlpModule.callAttr("YoutubeDL", attemptOptions);
                     PyObject attemptInfo = downloader.callAttr("extract_info", sourceUrl, false);
                     if (attemptInfo != null && !"None".equals(attemptInfo.toString())) {
-                        ArrayList<JSONObject> attemptCandidates = buildNativeAudioCandidates(attemptInfo);
+                        ArrayList<JSONObject> attemptCandidates = buildNativeAudioCandidates(attemptInfo, verifySelected);
                         if (!attemptCandidates.isEmpty()) {
                             info = attemptInfo;
                             selectedCandidates = attemptCandidates;
-                        nextClient = i + 1 < clientAttempts.length ? i + 1 : 0;
+                            nextClient = i + 1 < clientAttempts.length ? i + 1 : 0;
                             break;
                         }
                         resolveFailure = new IllegalStateException("A(z) " + (TextUtils.isEmpty(client) ? "alapértelmezett" : client)
@@ -660,7 +687,32 @@ public final class MainActivity extends Activity {
             JSONArray candidatesJson = new JSONArray();
             for (JSONObject candidate : selectedCandidates) candidatesJson.put(candidate);
             JSONObject first = candidatesJson.getJSONObject(0);
-            sendNativeYoutubeResolveResult(requestId, first.optString("url", ""), null,
+            String proxyUrl = null;
+            if (offlineCopy) {
+                String mime = first.getString("mimeType");
+                String url = first.getString("url");
+                if (!mime.startsWith("audio/") || !url.startsWith("https://")) {
+                    throw new IllegalStateException("Nincs külön menthető hangsáv.");
+                }
+                Map<String, String> headers = new HashMap<>();
+                JSONObject selected = first.optJSONObject("headers");
+                for (JSONObject group : new JSONObject[]{streamHeaders, selected}) {
+                    if (group == null) continue;
+                    java.util.Iterator<String> names = group.keys();
+                    while (names.hasNext()) {
+                        String name = names.next();
+                        headers.put(name, group.getString(name));
+                    }
+                }
+                long cutoff = System.currentTimeMillis() - 180000L;
+                for (Map.Entry<String, NativeAudioSource> entry : nativeAudioSources.entrySet()) {
+                    if (entry.getValue().createdAt < cutoff) nativeAudioSources.remove(entry.getKey());
+                }
+                String token = UUID.randomUUID().toString();
+                nativeAudioSources.put(token, new NativeAudioSource(url, headers, mime));
+                proxyUrl = TRUSTED_ORIGIN + "/__native_media__/" + token;
+            }
+            sendNativeYoutubeResolveResult(requestId, first.optString("url", ""), proxyUrl,
                     streamHeaders, null, candidatesJson, nextClient);
         } catch (Throwable ex) {
             String message = ex.getMessage();
@@ -672,12 +724,18 @@ public final class MainActivity extends Activity {
         }
     }
 
-    private ArrayList<JSONObject> buildNativeAudioCandidates(PyObject info) {
+    private ArrayList<JSONObject> buildNativeAudioCandidates(PyObject info, boolean verifiedOnly) {
         ArrayList<JSONObject> candidates = new ArrayList<>();
         Set<String> seenUrls = new HashSet<>();
 
         ArrayList<JSONObject> combined = new ArrayList<>();
         addPlaybackFormat(info, candidates, combined, seenUrls);
+        // check_formats=selected only tests the top-level selection. The full
+        // formats list can contain rejected URLs and displace the verified one.
+        if (verifiedOnly) {
+            candidates.addAll(combined);
+            return candidates;
+        }
         int preferred = candidates.size();
         PyObject formats = info.callAttr("get", "formats");
         if (formats != null) {
@@ -688,11 +746,24 @@ public final class MainActivity extends Activity {
         Collections.sort(candidates.subList(preferred, candidates.size()),
                 Comparator.comparingInt(MainActivity::nativeAudioFormatRank));
         Collections.sort(combined, Comparator.comparingDouble(item -> item.optDouble("bandwidth", Double.MAX_VALUE)));
-        // Reserve room for a different transport if the audio URLs fail in Media3.
+        // Keep the preferred audio first, but retain an HLS playlist even
+        // when there are more direct URLs than the bridge's six slots.
+        JSONObject playlist = firstPlaylist(candidates);
+        if (playlist == null) playlist = firstPlaylist(combined);
         int reserve = Math.min(2, combined.size());
         if (candidates.size() > 6 - reserve) candidates.subList(6 - reserve, candidates.size()).clear();
         candidates.addAll(combined.subList(0, Math.min(6 - candidates.size(), combined.size())));
+        if (playlist != null && !candidates.contains(playlist)) {
+            candidates.set(candidates.size() - 1, playlist);
+        }
         return candidates;
+    }
+
+    private static JSONObject firstPlaylist(ArrayList<JSONObject> sources) {
+        for (JSONObject source : sources) {
+            if (MimeTypes.APPLICATION_M3U8.equals(source.optString("mimeType"))) return source;
+        }
+        return null;
     }
 
     private static double formatNumber(PyObject format, String key) {
@@ -828,8 +899,8 @@ public final class MainActivity extends Activity {
         Uri uri = request.getUrl();
         String path = uri.getPath() == null ? "" : uri.getPath();
         String token = path.substring(path.lastIndexOf('/') + 1);
-        NativeAudioSource source = nativeAudioSources.get(token);
-        if (source == null) return errorAudioResponse(404, "Not Found", "A hangfolyam lejárt. Indítsd újra a zenét.");
+        NativeAudioSource source = nativeAudioSources.remove(token);
+        if (source == null || System.currentTimeMillis() - source.createdAt > 180000L) return errorAudioResponse(404, "Not Found", "A hangfolyam lejárt. Indítsd újra a zenét.");
         HttpURLConnection connection = null;
         try {
             connection = (HttpURLConnection) new URL(source.url).openConnection();
@@ -888,6 +959,7 @@ public final class MainActivity extends Activity {
             if (TextUtils.isEmpty(reason)) reason = code == 206 ? "Partial Content" : (code == 200 ? "OK" : "Media Error");
             return new WebResourceResponse(contentType, null, code, reason, responseHeaders, stream);
         } catch (Exception ex) {
+            if (connection != null) connection.disconnect();
             android.util.Log.w("SharedMusic", "Native media proxy request failed", ex);
             return errorAudioResponse(502, "Bad Gateway", ex.getMessage() == null ? "A hangfolyam nem érhető el." : ex.getMessage());
         }
@@ -1099,10 +1171,43 @@ public final class MainActivity extends Activity {
         dispatchPendingNativeAction();
     }
 
+    private void setExportFolder(@Nullable String value) {
+        String previous = getPreferences(MODE_PRIVATE).getString("exportTree", null);
+        getPreferences(MODE_PRIVATE).edit().putString("exportTree", value).apply();
+        if (previous != null && !previous.equals(value)) {
+            try {
+                getContentResolver().releasePersistableUriPermission(Uri.parse(previous), Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+            } catch (SecurityException ignored) { }
+        }
+    }
+
     private void handleExportMessage(String payload) {
         try {
             JSONObject data = new JSONObject(payload);
             String type = data.optString("type", "");
+            if ("notifications".equals(type)) {
+                runOnUiThread(() -> {
+                    Intent settings = new Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                            Uri.parse("package:" + getPackageName()));
+                    try { startActivity(settings); }
+                    catch (ActivityNotFoundException ex) { showToast("Az alkalmazásbeállítások nem érhetők el."); }
+                });
+                return;
+            }
+            if ("chooseFolder".equals(type)) {
+                runOnUiThread(() -> {
+                    try {
+                        startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
+                                .addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION), REQUEST_FOLDER);
+                    } catch (ActivityNotFoundException ex) { showToast("Nincs elérhető mappaválasztó."); }
+                });
+                return;
+            }
+            if ("clearFolder".equals(type)) {
+                setExportFolder(null);
+                showToast("Minden mentésnél kiválaszthatod a helyet.");
+                return;
+            }
             if ("begin".equals(type)) {
                 closePendingExport(true);
                 String name = sanitizeFilename(data.optString("filename", "SharedMusic.bin"));
@@ -1140,6 +1245,20 @@ public final class MainActivity extends Activity {
                 File file = pendingExportFile;
                 String name = pendingExportName;
                 String mime = pendingExportMime;
+                String folder = getPreferences(MODE_PRIVATE).getString("exportTree", null);
+                if (folder != null) {
+                    try {
+                        Uri tree = Uri.parse(folder);
+                        Uri parent = DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree));
+                        Uri destination = DocumentsContract.createDocument(getContentResolver(), parent, mime, name);
+                        if (destination != null) {
+                            writeDocument(file, destination);
+                            return;
+                        }
+                    } catch (Exception ignored) {
+                        showToast("A korábbi mappa nem érhető el. Válassz másik helyet.");
+                    }
+                }
                 runOnUiThread(() -> requestSaveDocument(file, name, mime));
             }
         } catch (Exception ex) {
@@ -1191,6 +1310,19 @@ public final class MainActivity extends Activity {
     @Override
     protected void onActivityResult(int requestCode, int resultCode, @Nullable Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQUEST_FOLDER) {
+            if (resultCode == RESULT_OK && data != null && data.getData() != null) {
+                try {
+                    Uri tree = data.getData();
+                    getContentResolver().takePersistableUriPermission(tree, Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+                    setExportFolder(tree.toString());
+                    showToast("A fájlok mentési mappája beállítva.");
+                } catch (SecurityException ex) {
+                    showToast("A mappához nem kaptunk tartós írási engedélyt.");
+                }
+            }
+            return;
+        }
         if (requestCode == REQUEST_PICK_IMAGE) {
             if (pendingFileChooser != null) {
                 Uri[] result = resultCode == RESULT_OK && data != null && data.getData() != null
@@ -1204,25 +1336,29 @@ public final class MainActivity extends Activity {
             final File source = pendingExportFile;
             if (resultCode != RESULT_OK || data == null || data.getData() == null || source == null) {
                 exportExecutor.execute(() -> closePendingExport(true));
-                showToast("A fajlmentes megszakadt.");
+                showToast("A mentés megszakadt.");
                 return;
             }
             final Uri destination = data.getData();
             exportExecutor.execute(() -> {
-                try (InputStream input = new BufferedInputStream(new FileInputStream(source));
-                     OutputStream output = getContentResolver().openOutputStream(destination, "w")) {
-                    if (output == null) throw new IllegalStateException("A kivalasztott hely nem irhato.");
-                    byte[] buffer = new byte[64 * 1024];
-                    int count;
-                    while ((count = input.read(buffer)) != -1) output.write(buffer, 0, count);
-                    output.flush();
-                    runOnUiThread(() -> showToast("A SharedMusic fajl sikeresen elmentve."));
-                } catch (Exception ex) {
-                    runOnUiThread(() -> showToast("A fajl mentese nem sikerult: " + ex.getMessage()));
-                } finally {
-                    closePendingExport(true);
-                }
+                writeDocument(source, destination);
             });
+        }
+    }
+
+    private void writeDocument(File source, Uri destination) {
+        try (InputStream input = new BufferedInputStream(new FileInputStream(source));
+             OutputStream output = getContentResolver().openOutputStream(destination, "w")) {
+            if (output == null) throw new IllegalStateException("A kivalasztott hely nem irhato.");
+            byte[] buffer = new byte[64 * 1024];
+            int count;
+            while ((count = input.read(buffer)) != -1) output.write(buffer, 0, count);
+            output.flush();
+            runOnUiThread(() -> showToast("A fájl mentése sikerült."));
+        } catch (Exception ex) {
+            runOnUiThread(() -> showToast("A fájl mentése nem sikerült: " + ex.getMessage()));
+        } finally {
+            closePendingExport(true);
         }
     }
 

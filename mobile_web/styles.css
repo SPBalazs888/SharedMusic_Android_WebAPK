@@ -413,3 +413,34 @@ input[type="range"] { width: 100%; accent-color: var(--accent); min-width: 0; he
 
 /* Android audio-only mode: never display the YouTube video surface. */
 #youtubePlayerBox, #youtubePlayerFrame, .youtube-panel { display: none !important; }
+
+/* A lejátszó tényleges magassága a szinkronjelzéssel együtt számít. */
+#collapsePlayer {
+  float: right; width: 44px; height: 44px; color: var(--text);
+  border: 0; background: transparent; font-size: 24px;
+}
+.player-dock.compact :is(.volume-row,.player-progress,.player-lyrics-row,.player-status,#stopButton,#repeatButton,#volumeButton) { display:none; }
+.player-dock.compact .player-controls { gap: 18px; }
+.lyrics-dialog .dialog-actions { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); }
+.lyrics-line { white-space: pre-line; overflow-wrap: anywhere; }
+.track-card { content-visibility:auto; contain-intrinsic-size:auto 78px; }
+@media (max-width:699px) {
+  .app-shell.has-player { padding-bottom:0; }
+  .app-shell.has-player .content-area { padding-bottom:calc(var(--dock-height, 280px) + 88px + var(--safe-bottom)); }
+  .player-controls { justify-content:space-evenly; gap:0; height:46px; }
+  .player-side, #repeatButton { width:44px; height:44px; }
+  .track-actions .icon-button { min-width:44px; min-height:44px; }
+  .track-card:has(.track-actions button:nth-child(3)) { grid-template-columns:44px minmax(0,1fr); row-gap:0; }
+  .track-card:has(.track-actions button:nth-child(3)) .track-actions { grid-column:1/-1; justify-content:flex-end; }
+  #seekSlider, #volumeSlider { min-height:32px; touch-action:pan-y; }
+}
+@media (max-height:500px) {
+  .player-dock { max-height:44dvh; }
+  .lyrics-content { min-height:80px; max-height:36dvh; }
+}
+#openOffline { margin-top:12px; }
+#playerTitle, .track-info strong {
+  overflow-x:auto; scrollbar-width:none; text-overflow:clip;
+  touch-action:pan-x pan-y; overscroll-behavior-x:contain;
+}
+#playerTitle::-webkit-scrollbar, .track-info strong::-webkit-scrollbar { display:none; }

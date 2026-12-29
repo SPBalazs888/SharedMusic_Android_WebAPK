@@ -44,7 +44,7 @@ Az Android WebView a becsomagolt webfájlokat a `https://sharedmusic-mobile.page
 
 A YouTube-linkek online, hang-only lejátszását az APK-ba csomagolt `yt-dlp-android` 2.0.2 könyvtár végzi, beépített Python 3.13 futtatókörnyezettel. Nem kell külön Python, Termux, yt-dlp telepítés vagy média-kiszolgáló URL a profilban. A csomagolt AAR jelentősen növeli az APK méretét (a könyvtár dokumentációja kb. 60–80 MB-ot jelez), és csak `arm64-v8a` / `x86_64` eszközöket támogat; 32 bites ARM telefonon ez a kiadás nem fut. Fontos korlát, hogy a díjmentes könyvtár nem tartalmaz TLS-ujjlenyomat-utánzást, és a kiadott 2.0.2 AAR-ba rögzített yt-dlp verzió régebbi a jelenlegi upstream verziónál. Emiatt a YouTube egyes kéréseket elutasíthat, és a lejátszás nem garantálható minden videónál.
 
-A beépített yt-dlp jelen kiadásban online streamet old fel. A YouTube-hang új offline fájlként történő letöltése külön natív letöltési feladat; a közvetlen audioforrások és a korábban letöltött fájlok offline funkciói megmaradnak. Az automatikus dalszöveg-keresés közvetlenül az LRCLIB nyilvános API-ját használja, ezért ehhez sem kell média-kiszolgáló URL.
+A beépített yt-dlp online lejátszás mellett külön kérésre menthető HTTPS-hangsávot keres. Az offline mentéshez használható különálló hangsáv szükséges. Az automatikus dalszöveg-keresés közvetlenül az LRCLIB nyilvános API-ját használja, ezért ehhez sem kell média-kiszolgáló URL.
 
 Az APK saját WebView tárhelyet használ. A Chrome PWA IndexedDB letöltései és bejelentkezési adatai nem kerülnek át automatikusan az APK-ba; az APK-ban újra be kell jelentkezni és az offline zenéket külön le kell tölteni.
 
@@ -77,7 +77,7 @@ A háttérjelenlét internetkapcsolatot és érvényes Supabase-munkamenetet ig�
 - A folyamatos automatikus közösségi frissítés csak az Ismerőseim és a Kérelmek nézetet frissíti. A Felhasználók lista belépéskor/kereséskor töltődik újra, nem időzítőből.
 - A natív háttérjelenléti szolgáltatás a WebView időzítőitől függetlenül frissíti a `profiles.last_seen_at` mezőt. Háttérben egy alacsony prioritású értesítés látható; az egyes hálózati életjelek alatt rövid részleges ébresztőzárat használ; nem tartja folyamatosan ébren a processzort.
 - A 27.0–27.2 közötti Androidos YouTube-verziókban szerepelt natív, fejléc- és Range-kéréseket továbbító hangproxy. A 27.3-as változat ezt a lejátszási útvonalat közvetlen Media3/ExoPlayer streamlejátszásra cserélte; a 27.4 a hangformátum-választást és a lejátszási tartalékokat pontosítja.
-- A beépített yt-dlp továbbra is internetkapcsolatot igényel YouTube-lejátszáshoz. A YouTube anti-bot védelme miatt nem garantálható minden videó lejátszása; offline YouTube-letöltés nincs ebben a buildben.
+- A beépített yt-dlp továbbra is internetkapcsolatot igényel YouTube-lejátszáshoz. A YouTube anti-bot védelme miatt nem garantálható minden videó lejátszása; az offline mentés is a forrás elérhetőségétől függ.
 
 
 ### Profilbeállítások frissítése
