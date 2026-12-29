@@ -31,6 +31,8 @@ import androidx.media3.common.MediaItem;
 import androidx.media3.common.Player;
 import androidx.media3.common.PlaybackException;
 import androidx.media3.exoplayer.ExoPlayer;
+import androidx.media3.datasource.BaseDataSource;
+import androidx.media3.datasource.DataSpec;
 import androidx.media3.datasource.DefaultHttpDataSource;
 import androidx.media3.datasource.HttpDataSource;
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
@@ -56,6 +58,7 @@ import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.FilterInputStream;
 import java.io.InputStream;
+import java.io.IOException;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
@@ -439,8 +442,163 @@ public final class MainActivity extends Activity {
         player.prepare();
     }
 
+    // Keep the extractor's cookie jar and HTTP handlers on the native side.
+    // Only a URL returned by that extractor can opt into this fallback.
+    private volatile StreamSession resolvedSession;
+    private static final class StreamSession {
+        final PyObject downloader;
+        final Set<String> urls = new HashSet<>();
+
+        StreamSession(PyObject downloader, ArrayList<JSONObject> sources) {
+            this.downloader = downloader;
+            for (JSONObject source : sources) urls.add(source.optString("url"));
+        }
+    }
+
+    /** Media3 calls open/read/close on its loader thread. Never cache media on disk. */
+    private static final class YtDlpDataSource extends BaseDataSource {
+        private static final long CHUNK = 4L << 20;
+        private final PyObject downloader;
+        private final Map<String, String> headers;
+        private final boolean playlist;
+        private DataSpec spec;
+        private PyObject response;
+        private Uri uri;
+        private long position, remaining, partRemaining;
+        private boolean opened;
+
+        YtDlpDataSource(PyObject downloader, Map<String, String> headers, boolean playlist) {
+            super(true);
+            this.downloader = downloader;
+            this.headers = headers;
+            this.playlist = playlist;
+        }
+
+        @Override public long open(DataSpec dataSpec) throws IOException {
+            transferInitializing(dataSpec);
+            spec = dataSpec;
+            position = spec.position;
+            remaining = spec.length;
+            openPart();
+            opened = true;
+            transferStarted(spec);
+            return remaining;
+        }
+
+        private void openPart() throws IOException {
+            String host = spec.uri.getHost();
+            if (!"https".equals(spec.uri.getScheme()) || host == null
+                    || !(host.endsWith(".googlevideo.com") || host.endsWith(".youtube.com"))) {
+                throw new IOException("Unexpected YouTube media host");
+            }
+            try {
+                PyObject request = Python.getInstance().getModule("yt_dlp.networking.common")
+                        .callAttr("Request", spec.uri.toString());
+                PyObject fields = request.get("headers");
+                for (Map.Entry<String, String> header : headers.entrySet()) {
+                    // Let the cookie jar scope cookies to each HLS segment host.
+                    if (playlist && "Cookie".equalsIgnoreCase(header.getKey())) continue;
+                    fields.callAttr("__setitem__", header.getKey(), header.getValue());
+                }
+                fields.callAttr("__setitem__", "Accept-Encoding", "identity");
+                // Leave whole HLS manifests/segments intact. For progressive media
+                // request bounded ranges, including the first request at offset 0.
+                if (!playlist || position != 0 || remaining != C.LENGTH_UNSET) {
+                    long count = playlist ? remaining
+                            : remaining == C.LENGTH_UNSET ? CHUNK : Math.min(CHUNK, remaining);
+                    String end = count == C.LENGTH_UNSET ? "" : Long.toString(position + count - 1);
+                    fields.callAttr("__setitem__", "Range", "bytes=" + position + "-" + end);
+                }
+                response = downloader.callAttr("urlopen", request);
+                uri = Uri.parse(response.get("url").toString());
+                int status = response.get("status").toInt();
+                if (status == 206) {
+                    String range = pyString(response.callAttr("get_header", "Content-Range"));
+                    java.util.regex.Matcher match = RANGE.matcher(range == null ? "" : range);
+                    if (!match.matches() || Long.parseLong(match.group(1)) != position) {
+                        throw new IOException("Unexpected YouTube range offset");
+                    }
+                    partRemaining = Long.parseLong(match.group(2)) - position + 1;
+                    long available = Long.parseLong(match.group(3)) - position;
+                    if (partRemaining <= 0 || partRemaining > available) {
+                        throw new IOException("Invalid YouTube range length");
+                    }
+                    if (remaining == C.LENGTH_UNSET) remaining = available;
+                } else if (status == 200 && position == 0) {
+                    String length = pyString(response.callAttr("get_header", "Content-Length"));
+                    if (remaining == C.LENGTH_UNSET && length != null) remaining = Long.parseLong(length);
+                    partRemaining = remaining;
+                } else {
+                    throw new IOException("YouTube did not honor the requested offset");
+                }
+            } catch (RuntimeException error) {
+                String message = error.getMessage();
+                if (message != null && message.contains("HTTP Error 403")) {
+                    throw new HttpDataSource.InvalidResponseCodeException(403, "Forbidden", null,
+                            Collections.emptyMap(), spec, new byte[0]);
+                }
+                throw new IOException("yt-dlp stream open failed", error);
+            }
+        }
+
+        private static final java.util.regex.Pattern RANGE =
+                java.util.regex.Pattern.compile("bytes ([0-9]+)-([0-9]+)/([0-9]+)");
+
+        @Override public int read(byte[] buffer, int offset, int length) throws IOException {
+            if (length == 0) return 0;
+            if (remaining == 0) return C.RESULT_END_OF_INPUT;
+            if (Thread.currentThread().isInterrupted()) throw new java.io.InterruptedIOException();
+            if (partRemaining == 0) {
+                closeResponse();
+                openPart();
+            }
+            int size = Math.min(length, 65536);
+            if (remaining != C.LENGTH_UNSET) size = (int) Math.min(size, remaining);
+            if (partRemaining != C.LENGTH_UNSET) size = (int) Math.min(size, partRemaining);
+            byte[] data;
+            try {
+                data = response.callAttr("read", size).toJava(byte[].class);
+            } catch (RuntimeException error) {
+                throw new IOException("yt-dlp stream read failed", error);
+            }
+            if (data.length == 0) {
+                if (remaining != C.LENGTH_UNSET) throw new java.io.EOFException();
+                return C.RESULT_END_OF_INPUT;
+            }
+            System.arraycopy(data, 0, buffer, offset, data.length);
+            position += data.length;
+            if (remaining != C.LENGTH_UNSET) remaining -= data.length;
+            if (partRemaining != C.LENGTH_UNSET) partRemaining -= data.length;
+            bytesTransferred(data.length);
+            return data.length;
+        }
+
+        @Override public Uri getUri() { return uri; }
+
+        private void closeResponse() {
+            if (response == null) return;
+            try { response.callAttr("close"); }
+            catch (RuntimeException ignored) { }
+            finally { response = null; }
+        }
+
+        @Override public void close() {
+            closeResponse();
+            uri = null;
+            spec = null;
+            if (opened) {
+                opened = false;
+                transferEnded();
+            }
+        }
+    }
+
     /** Start one source with video disabled. If Media3 rejects it, the listener tries the next format. */
     private void startNativeYoutubeCandidate(int index) {
+        startNativeYoutubeCandidate(index, false);
+    }
+
+    private void startNativeYoutubeCandidate(int index, boolean retryWithSession) {
         if (activeNativeYoutubeCandidates == null || index < 0 || index >= activeNativeYoutubeCandidates.length()) {
             nativeYoutubeActive = false;
             sendNativePlayerError("A YouTube-hang egyik Android-kompatibilis hangformátuma sem indult el.", true);
@@ -472,8 +630,16 @@ public final class MainActivity extends Activity {
                 httpFactory.setUserAgent("Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36");
             }
             httpFactory.setDefaultRequestProperties(candidateHeaders);
-            DefaultMediaSourceFactory mediaSourceFactory = new DefaultMediaSourceFactory(this)
-                    .setDataSourceFactory(httpFactory);
+            StreamSession session = resolvedSession;
+            boolean canUseSession = session != null && session.urls.contains(url);
+            DefaultMediaSourceFactory mediaSourceFactory = new DefaultMediaSourceFactory(this);
+            if (retryWithSession && canUseSession) {
+                boolean playlist = MimeTypes.APPLICATION_M3U8.equals(mimeType);
+                mediaSourceFactory.setDataSourceFactory(
+                        () -> new YtDlpDataSource(session.downloader, candidateHeaders, playlist));
+            } else {
+                mediaSourceFactory.setDataSourceFactory(httpFactory);
+            }
             final ExoPlayer player = new ExoPlayer.Builder(this)
                     .setMediaSourceFactory(mediaSourceFactory)
                     .build();
@@ -490,15 +656,22 @@ public final class MainActivity extends Activity {
                 }
                 @Override public void onPlayerError(PlaybackException error) {
                     if (nativeAudioPlayer != player || !nativeYoutubeActive) return;
+                    boolean forbidden = false;
                     for (Throwable cause = error; cause != null; cause = cause.getCause()) {
                         if (cause instanceof HttpDataSource.InvalidResponseCodeException
                                 && ((HttpDataSource.InvalidResponseCodeException) cause).responseCode == 403) {
+                            forbidden = true;
                             streamForbidden = true;
                             break;
                         }
                     }
                     long position = player.getCurrentPosition();
                     if (position > 0) resumeMs = position;
+                    if (forbidden && !retryWithSession && canUseSession && resolvedSession == session) {
+                        sendNativePlayerEvent("fallback", false);
+                        startNativeYoutubeCandidate(index, true);
+                        return;
+                    }
                     int next = activeNativeYoutubeCandidateIndex + 1;
                     android.util.Log.w("SharedMusic", "Media3 rejected playback candidate " + (index + 1), error);
                     if (next < activeNativeYoutubeCandidates.length()) {
@@ -650,6 +823,12 @@ public final class MainActivity extends Activity {
                         PyObject extractorArgs = python.getBuiltins().callAttr("dict");
                         PyObject youtubeArgs = python.getBuiltins().callAttr("dict");
                         PyObject playerClients = python.getBuiltins().callAttr("list");
+                        // Android's embedded Python has no standalone JavaScript runtime.
+                        // Include JS-less extraction in the existing web fallback batch.
+                        if ("web".equals(client)) {
+                            playerClients.callAttr("append", "visionos");
+                            playerClients.callAttr("append", "android_vr");
+                        }
                         playerClients.callAttr("append", PyObject.fromJava(client));
                         youtubeArgs.asMap().put(PyObject.fromJava("player_client"), playerClients);
                         extractorArgs.asMap().put(PyObject.fromJava("youtube"), youtubeArgs);
@@ -662,6 +841,7 @@ public final class MainActivity extends Activity {
                         if (!attemptCandidates.isEmpty()) {
                             info = attemptInfo;
                             selectedCandidates = attemptCandidates;
+                            resolvedSession = new StreamSession(downloader, attemptCandidates);
                             nextClient = i + 1 < clientAttempts.length ? i + 1 : 0;
                             break;
                         }
@@ -1385,6 +1565,7 @@ public final class MainActivity extends Activity {
         }
         exportExecutor.shutdown();
         youtubeExecutor.shutdownNow();
+        resolvedSession = null;
         if (webView != null) {
             webView.stopLoading();
             webView.setWebChromeClient(null);
