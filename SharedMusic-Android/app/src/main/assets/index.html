@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="hu"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; frame-src https://www.youtube.com; img-src 'self' data: blob: https:; connect-src https://qenyelfbfabzgqmziepg.supabase.co https://lrclib.net">
+<title>SharedMusic</title><link rel="stylesheet" href="style.css"></head>
+<body>
+<header><b>♫ Shared<span>Music</span></b><button id="account">Fiók</button></header>
+<div id="session" hidden></div>
+<main id="page"></main>
+<section id="deck" hidden>
+<div id="video"></div>
+<div class="row"><strong id="now"></strong><button id="lyrics">Dalszöveg</button></div>
+<div class="row"><small id="elapsed">0:00</small><input type="range" min="0" max="1" id="progress" value="0" aria-label="Pozíció"><small id="duration">–</small></div>
+<div class="row controls"><button id="repeat" aria-label="Ismétlés">↻</button><button id="prev" aria-label="Előző">⏮</button><button id="play" class="primary" aria-label="Lejátszás">▶</button><button id="next" aria-label="Következő">⏭</button><button id="stop" aria-label="Leállítás">■</button><button id="vol">75%</button></div>
+</section>
+<nav hidden><button id="home">Könyvtár</button><button id="people">Profilok</button><button id="friends">Barátok</button></nav>
+<dialog id="modal"></dialog><div id="toast" hidden role="status"></div>
+<script src="config.js"></script><script src="core.js"></script><script src="player.js"></script><script src="app.js"></script><script src="social.js"></script>
+</body></html>
