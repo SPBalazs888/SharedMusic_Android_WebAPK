@@ -1,21 +1,22 @@
 @echo off
-setlocal EnableExtensions
+setlocal EnableExtensions DisableDelayedExpansion
 chcp 65001 >nul
 title SharedMusic Android APK builder
 
 set "PROJECT_DIR=%~dp0"
-set "SDK_DIR=%ANDROID_HOME%"
-if not exist "%SDK_DIR%\platforms\android-36\android.jar" set "SDK_DIR=%ANDROID_SDK_ROOT%"
-if not exist "%SDK_DIR%\platforms\android-36\android.jar" set "SDK_DIR=%LOCALAPPDATA%\Android\Sdk"
-if not exist "%SDK_DIR%\platforms\android-36\android.jar" if exist "D:\SDK\platforms\android-36\android.jar" set "SDK_DIR=D:\SDK"
-set "BUILD_ROOT=%LOCALAPPDATA%\SharedMusic"
-set "BUILD_TOOLS=%BUILD_ROOT%\BuildTools"
+set "ROOT=%LOCALAPPDATA%\SharedMusic"
+if exist "D:\" set "ROOT=D:"
+set "SDK_DIR=D:\SDK"
+if not exist "%SDK_DIR%\platforms\android-36\android.jar" if defined ANDROID_HOME set "SDK_DIR=%ANDROID_HOME%"
+if not exist "%SDK_DIR%\platforms\android-36\android.jar" if defined ANDROID_SDK_ROOT set "SDK_DIR=%ANDROID_SDK_ROOT%"
+if not exist "%SDK_DIR%\platforms\android-36\android.jar" if exist "%LOCALAPPDATA%\Android\Sdk\platforms\android-36\android.jar" set "SDK_DIR=%LOCALAPPDATA%\Android\Sdk"
+set "BUILD_TOOLS=%ROOT%\SharedMusicBuildTools"
 set "JDK_HOME=%BUILD_TOOLS%\jdk-17"
 set "GRADLE_VERSION=8.11.1"
 set "GRADLE_HOME=%BUILD_TOOLS%\gradle-%GRADLE_VERSION%"
-set "GRADLE_USER_HOME=%BUILD_ROOT%\GradleHome"
-set "BUILD_TEMP=%BUILD_ROOT%\BuildTemp"
-set "ANDROID_USER_HOME=%BUILD_ROOT%\AndroidUserHome"
+set "GRADLE_USER_HOME=%ROOT%\SharedMusicGradleHome"
+set "BUILD_TEMP=%ROOT%\SharedMusicBuildTemp"
+set "ANDROID_USER_HOME=%ROOT%\SharedMusicAndroidUserHome"
 set "ANDROID_HOME=%SDK_DIR%"
 set "ANDROID_SDK_ROOT=%SDK_DIR%"
 
@@ -23,31 +24,35 @@ set "ANDROID_SDK_ROOT=%SDK_DIR%"
 echo ============================================================
 echo                 SHAREDMUSIC ANDROID APK
 echo ============================================================
-echo Project: %PROJECT_DIR%
-echo Android SDK: %SDK_DIR%
+echo Project: "%PROJECT_DIR%"
+echo Android SDK: "%SDK_DIR%"
 echo.
 
 if not exist "%PROJECT_DIR%settings.gradle" (
   echo ERROR: settings.gradle not found in the project root.
   goto :fail
 )
-if not exist "%PROJECT_DIR%mobile_web\app.js" (
+if not exist "%PROJECT_DIR%app\src\main\assets\app.js" (
   echo ERROR: The bundled mobile web source is missing.
   goto :fail
 )
-if not exist "%PROJECT_DIR%app\src\main\java\hu\sharedmusic\app\MainActivity.java" (
+if not exist "%PROJECT_DIR%app\src\main\java\hu\sharedmusic\mobile\MainActivity.java" (
   echo ERROR: The Android WebView source is missing.
   goto :fail
 )
 if not exist "%SDK_DIR%\platforms\android-36\android.jar" (
-  echo ERROR: Android SDK Platform 36 missing. Set ANDROID_HOME to the SDK folder.
+  echo ERROR: Android SDK Platform 36 was not found in "%SDK_DIR%".
   echo Install Android 16 / API 36 in Android Studio SDK Manager.
   goto :fail
 )
 
+if /i "%~1"=="--check" (
+  echo Project and SDK Platform 36 found.
+  exit /b 0
+)
 if not exist "%BUILD_TOOLS%" mkdir "%BUILD_TOOLS%" >nul 2>nul
 if not exist "%BUILD_TOOLS%" (
-  echo ERROR: Cannot create "%BUILD_TOOLS%".
+  echo ERROR: Cannot create %ROOT%\SharedMusicBuildTools.
   goto :fail
 )
 
@@ -58,7 +63,7 @@ if not exist "%JDK_HOME%\bin\java.exe" (
   powershell -NoLogo -NoProfile -ExecutionPolicy Bypass -File "%PROJECT_DIR%download_jdk17.ps1"
   if errorlevel 1 (
     echo ERROR: Could not download or install JDK 17.
-    echo Check your internet connection and write access to "%BUILD_TOOLS%".
+    echo Check your internet connection and write access to %ROOT%\SharedMusicBuildTools.
     goto :fail
   )
 )
@@ -84,18 +89,16 @@ if not exist "%BUILD_TEMP%" mkdir "%BUILD_TEMP%" >nul 2>nul
 if not exist "%GRADLE_USER_HOME%" mkdir "%GRADLE_USER_HOME%" >nul 2>nul
 if not exist "%ANDROID_USER_HOME%" mkdir "%ANDROID_USER_HOME%" >nul 2>nul
 if not exist "%BUILD_TEMP%" (
-  echo ERROR: Cannot create "%BUILD_TEMP%".
+  echo ERROR: Cannot create %ROOT%\SharedMusicBuildTemp.
   goto :fail
 )
 if not exist "%GRADLE_USER_HOME%" (
-  echo ERROR: Cannot create "%GRADLE_USER_HOME%".
+  echo ERROR: Cannot create %ROOT%\SharedMusicGradleHome.
   goto :fail
 )
 
 set "TEMP=%BUILD_TEMP%"
 set "TMP=%BUILD_TEMP%"
-
- echo.
 echo Java runtime (pinned to JDK 17):
 "%JAVA_HOME%\bin\java.exe" -version
 if errorlevel 1 (
@@ -122,7 +125,7 @@ echo Android Build Tools: %SHAREDMUSIC_BUILD_TOOLS_VERSION%
 
 if not exist "%GRADLE_HOME%\bin\gradle.bat" (
   echo Downloading Gradle %GRADLE_VERSION%...
-  powershell -NoLogo -NoProfile -ExecutionPolicy Bypass -Command "$ErrorActionPreference='Stop'; $base=$env:BUILD_TOOLS; $version='%GRADLE_VERSION%'; $archive=Join-Path $base ('gradle-'+$version+'-bin.zip'); $url='https://services.gradle.org/distributions/gradle-'+$version+'-bin.zip'; if (!(Test-Path -LiteralPath $archive)) { Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $archive }; Expand-Archive -LiteralPath $archive -DestinationPath $base -Force; if (!(Test-Path -LiteralPath (Join-Path $base ('gradle-'+$version+'\bin\gradle.bat')))) { throw 'Gradle extraction did not create gradle.bat.' }"
+  powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File "%PROJECT_DIR%download_jdk17.ps1" -Package Gradle
   if errorlevel 1 (
     echo ERROR: Gradle download or extraction failed.
     goto :fail
@@ -131,40 +134,20 @@ if not exist "%GRADLE_HOME%\bin\gradle.bat" (
 
 echo Gradle: %GRADLE_VERSION%
 echo.
-cd /d "%PROJECT_DIR%"
-echo [1/2] Building the existing mobile web app inside the Android WebView...
-echo Flutter is not used in this project.
-if not defined SHAREDMUSIC_KEYSTORE (
-  powershell -NoLogo -NoProfile -ExecutionPolicy Bypass -File "%PROJECT_DIR%prepare_release_key.ps1"
-  if errorlevel 1 goto :fail
-)
-call "%GRADLE_HOME%\bin\gradle.bat" "-Dorg.gradle.java.home=%JAVA_HOME%" --no-daemon --stacktrace clean :app:assembleRelease
-if errorlevel 1 (
-  echo.
-  echo ERROR: Android Gradle build failed. See the first error above.
-  goto :fail
-)
-
-if not exist "%PROJECT_DIR%app\build\outputs\apk\release\app-release.apk" (
-  echo ERROR: Gradle finished but the release APK was not created.
-  goto :fail
-)
-if not exist "%PROJECT_DIR%dist" mkdir "%PROJECT_DIR%dist" >nul 2>nul
-copy /y "%PROJECT_DIR%app\build\outputs\apk\release\app-release.apk" "%PROJECT_DIR%dist\SharedMusic.apk" >nul
-if errorlevel 1 (
-  echo ERROR: Could not copy the APK to dist.
-  goto :fail
-)
+cd /d "%PROJECT_DIR%" || goto :fail
+set "SM_BUILDER=%~f0"
+powershell.exe -NoLogo -NoProfile -Command "$ErrorActionPreference='Stop'; $code=[IO.File]::ReadAllText($env:SM_BUILDER); & ([scriptblock]::Create($code.Substring($code.LastIndexOf('#SM_BUILD_START')+15)))"
+if errorlevel 1 goto :fail
 
 for %%F in ("%PROJECT_DIR%dist\SharedMusic.apk") do echo APK size: %%~zF bytes
 
 echo.
 echo ============================================================
 echo BUILD SUCCESS
-echo APK: %PROJECT_DIR%dist\SharedMusic.apk
+echo APK: "%PROJECT_DIR%dist\SharedMusic.apk"
 echo ============================================================
 echo.
-pause
+if "%~1"=="" pause
 exit /b 0
 
 :fail
@@ -174,5 +157,65 @@ echo BUILD FAILED
 echo The source files have not been deleted.
 echo ============================================================
 echo.
-pause
+if "%~1"=="" pause
 exit /b 1
+
+
+#SM_BUILD_START
+$ErrorActionPreference='Stop'
+$src=(Get-Location).Path
+$work=$src
+$stage=$null
+$extra=@()
+if ($src -match '[^\x00-\x7F]') {
+    $id='SharedMusic-'+[guid]::NewGuid().ToString('N')
+    $roots=@($env:BUILD_TEMP,($env:SystemDrive+'\'),[IO.Path]::GetPathRoot($src))
+    foreach ($root in $roots) {
+        if (!$root -or $root -match '[^\x00-\x7F]') {continue}
+        try {
+            $candidate=Join-Path $root $id
+            $stage=(New-Item -ItemType Directory -Path $candidate -ErrorAction Stop).FullName
+            break
+        } catch {continue}
+    }
+    if ($stage) {
+        $work=$stage
+        Write-Host "ASCII build directory: $work"
+    } else {
+        Write-Host 'No writable ASCII staging directory. Using the Gradle path override for this build.'
+        $extra=@('-Pandroid.overridePathCheck=true')
+    }
+}
+try {
+    if ($stage) {
+        $app=New-Item -ItemType Directory -Path (Join-Path $stage 'app')
+        Copy-Item -LiteralPath 'settings.gradle','gradle.properties' -Destination $stage
+        Copy-Item -LiteralPath 'app\build.gradle','app\src' -Destination $app.FullName -Recurse
+        if (Test-Path -LiteralPath 'build.gradle') {Copy-Item -LiteralPath 'build.gradle' -Destination $stage}
+    }
+    Push-Location -LiteralPath $work
+    try {
+        Write-Host '[1/2] Building SharedMusic...'
+        $gradle=Join-Path $env:GRADLE_HOME 'bin\gradle.bat'
+        & $gradle "-Dorg.gradle.java.home=$env:JAVA_HOME" '--no-daemon' '--no-parallel' '--max-workers=1' '--console=plain' @extra 'clean' ':app:assembleRelease'
+        if ($LASTEXITCODE -ne 0) {throw 'Gradle failed. See What went wrong above.'}
+        $apk=Join-Path $work 'app\build\outputs\apk\release\app-release.apk'
+        if (!(Test-Path -LiteralPath $apk -PathType Leaf)) {throw 'Missing release APK.'}
+        Write-Host '[2/2] Verifying APK signature...'
+        & (Join-Path $env:SDK_DIR 'build-tools\35.0.0\apksigner.bat') 'verify' $apk
+        if ($LASTEXITCODE -ne 0) {throw 'APK verification failed.'}
+        $out=Join-Path $src 'dist'
+        [void][IO.Directory]::CreateDirectory($out)
+        $dest=Join-Path $out 'SharedMusic.apk'
+        Copy-Item -LiteralPath $apk -Destination $dest -Force
+        if ((Get-Item -LiteralPath $dest).Length -ne (Get-Item -LiteralPath $apk).Length) {throw 'APK copy failed.'}
+    } finally {Pop-Location}
+} finally {
+    if ($stage -and (Test-Path -LiteralPath $stage)) {
+        $dir=Get-Item -LiteralPath $stage
+        if ($dir.Name -eq $id -and $dir.FullName -eq $candidate -and !$dir.LinkType -and $dir.FullName -ne $src) {
+            Remove-Item -LiteralPath $dir.FullName -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    }
+}
+
